@@ -2288,8 +2288,8 @@ public final class BLEManager: NSObject, ObservableObject {
         log("Raw IMU fail-safe: unexpected realtime packet type \(frame[8]) while capture was off; stop requested")
     }
 
-    public func groundTruthHistoryCSV(from: Int, to: Int) async -> Data {
-        await collector?.historySensorsCSV(from: from, to: to)
+    public func groundTruthHistoryCSV(deviceId: String, from: Int, to: Int) async -> Data {
+        await collector?.historySensorsCSV(deviceId: deviceId, from: from, to: to)
             ?? Data("stream,unix_s,v1,v2,v3,v4\n".utf8)
     }
 

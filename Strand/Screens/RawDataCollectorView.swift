@@ -300,7 +300,7 @@ struct RawDataCollectorView: View {
             ImuSessionFileStore.shared.exportSegments(session.id, from: $0.from, to: $0.to)
         } ?? []
         let history = bounds == nil ? Data("stream,unix_s,v1,v2,v3,v4\n".utf8)
-            : await model.ble.groundTruthHistoryCSV(from: from, to: to)
+            : await model.ble.groundTruthHistoryCSV(deviceId: session.deviceId, from: from, to: to)
         let sensorAvailable = !segments.isEmpty || history.split(separator: 0x0A).count > 1
         var entries = store.exportEntries(for: session, sensorAvailable: sensorAvailable)
         entries.append(.init(name: "history-sensors.csv", data: history))

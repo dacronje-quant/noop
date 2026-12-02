@@ -143,8 +143,8 @@ final class Collector {
         return try? await s.storageStats()
     }
 
-    /// Decoded history rows in a stable long-form CSV for arbitrary user-selected export windows.
-    func historySensorsCSV(from: Int, to: Int) async -> Data {
+    /// Decoded history for the recording's strap, which may differ from the active strap.
+    func historySensorsCSV(deviceId: String, from: Int, to: Int) async -> Data {
         guard let store = concreteStore, from <= to else { return Data("stream,unix_s,v1,v2,v3,v4\n".utf8) }
         let limit = min(max(to - from + 1, 1) * 4, 1_000_000)
         async let hr = try? store.hrSamples(deviceId: deviceId, from: from, to: to, limit: limit)

@@ -1,5 +1,6 @@
 import XCTest
 @testable import Strand
+import WhoopProtocol
 import WhoopStore
 
 @MainActor
@@ -23,6 +24,25 @@ final class RawDataSessionStoreTests: XCTestCase {
 
         let reloaded = RawDataSessionStore(directory: directory)
         XCTAssertEqual(reloaded.sessions.first, session)
+    }
+
+    func testHistoryExportUsesRecordingStrapWhenAnotherStrapIsActive() async throws {
+        let history = try await WhoopStore.inMemory()
+        let recordedStrap = "whoop-mg"
+        let activeStrap = "whoop-4"
+        try await history.upsertDevice(id: recordedStrap, mac: nil, name: "WHOOP MG")
+        try await history.upsertDevice(id: activeStrap, mac: nil, name: "WHOOP 4.0")
+        _ = try await history.insert(Streams(hr: [HRSample(ts: 102, bpm: 118)]), deviceId: recordedStrap)
+        _ = try await history.insert(Streams(hr: [HRSample(ts: 102, bpm: 71)]), deviceId: activeStrap)
+
+        let sessions = RawDataSessionStore(directory: try temporaryDirectory())
+        let session = try XCTUnwrap(sessions.createHistorical(
+            deviceId: recordedStrap, from: Date(timeIntervalSince1970: 100), to: Date(timeIntervalSince1970: 106)
+        ))
+        let collector = Collector(store: history, deviceId: activeStrap)
+        let csv = await collector.historySensorsCSV(deviceId: session.deviceId, from: 100, to: 106)
+
+        XCTAssertEqual(String(decoding: csv, as: UTF8.self), "stream,unix_s,v1,v2,v3,v4\nheart_rate,102,118,,,\n")
     }
 
     func testMarkersCanBeAddedEditedDeletedAndExported() throws {
