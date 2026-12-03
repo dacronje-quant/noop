@@ -2502,6 +2502,9 @@
     <string name="ground_truth_marker_moment">Момент</string>
     <string name="ground_truth_marker_start">Старт</string>
     <string name="ground_truth_marker_end">Завершить</string>
+    <string name="ground_truth_set_start">Начать подход</string>
+    <string name="ground_truth_set_end">Закончить подход</string>
+    <string name="ground_truth_set_marker_failed">Не удалось сохранить отметку подхода.</string>
     <string name="ground_truth_marker_issue">Проблема</string>
     <string name="ground_truth_marker_note">Заметка маркера</string>
     <string name="ground_truth_save">Сохранить</string>

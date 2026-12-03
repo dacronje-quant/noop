@@ -2641,6 +2641,9 @@
     <string name="ground_truth_marker_moment">Momento</string>
     <string name="ground_truth_marker_start">Avvia</string>
     <string name="ground_truth_marker_end">Fine</string>
+    <string name="ground_truth_set_start">Inizia serie</string>
+    <string name="ground_truth_set_end">Termina serie</string>
+    <string name="ground_truth_set_marker_failed">Impossibile salvare il marcatore della serie.</string>
     <string name="ground_truth_marker_issue">Problema</string>
     <string name="ground_truth_marker_note">Nota indicatore</string>
     <string name="ground_truth_save">Salva</string>

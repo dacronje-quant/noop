@@ -2568,6 +2568,9 @@
     <string name="ground_truth_marker_moment">时刻</string>
     <string name="ground_truth_marker_start">开始</string>
     <string name="ground_truth_marker_end">结束</string>
+    <string name="ground_truth_set_start">开始一组</string>
+    <string name="ground_truth_set_end">结束本组</string>
+    <string name="ground_truth_set_marker_failed">无法保存组次标记。</string>
     <string name="ground_truth_marker_issue">问题</string>
     <string name="ground_truth_marker_note">标记备注</string>
     <string name="ground_truth_save">保存</string>

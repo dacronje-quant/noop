@@ -2697,6 +2697,9 @@
     <string name="ground_truth_marker_moment">Moment</string>
     <string name="ground_truth_marker_start">Start</string>
     <string name="ground_truth_marker_end">End</string>
+    <string name="ground_truth_set_start">Start set</string>
+    <string name="ground_truth_set_end">End set</string>
+    <string name="ground_truth_set_marker_failed">Couldn’t save the set marker.</string>
     <string name="ground_truth_marker_issue">Issue</string>
     <string name="ground_truth_marker_note">Marker note</string>
     <string name="ground_truth_save">Save</string>

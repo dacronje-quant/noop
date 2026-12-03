@@ -2675,6 +2675,9 @@
     <string name="ground_truth_marker_moment">Moment</string>
     <string name="ground_truth_marker_start">Start</string>
     <string name="ground_truth_marker_end">Ende</string>
+    <string name="ground_truth_set_start">Satz starten</string>
+    <string name="ground_truth_set_end">Satz beenden</string>
+    <string name="ground_truth_set_marker_failed">Die Satzmarkierung konnte nicht gespeichert werden.</string>
     <string name="ground_truth_marker_issue">Problem</string>
     <string name="ground_truth_marker_note">Marker-Notiz</string>
     <string name="ground_truth_save">Speichern</string>

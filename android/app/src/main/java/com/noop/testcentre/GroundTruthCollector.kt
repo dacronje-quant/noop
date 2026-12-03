@@ -39,7 +39,13 @@ class GroundTruthCollector private constructor(private val context: Context) {
         val exported: Boolean,
         val lastExportedAtMs: Long?,
         val markers: List<Marker>,
-    )
+    ) {
+        internal val latestSetBoundary: Marker?
+            get() = markers.lastOrNull { it.type == SET_START || it.type == SET_END }
+
+        val setInProgress: Boolean
+            get() = latestSetBoundary?.type == SET_START
+    }
 
     data class Marker(val id: String, val atMs: Long, val type: String, val text: String)
     data class CaptureStats(
@@ -209,9 +215,21 @@ class GroundTruthCollector private constructor(private val context: Context) {
     fun addMarker(sessionId: String, atMs: Long, type: String, text: String): Marker? {
         val session = sessions().firstOrNull { it.id == sessionId } ?: return null
         val end = session.endedAtMs ?: System.currentTimeMillis()
-        val marker = Marker(UUID.randomUUID().toString(), atMs.coerceIn(session.startedAtMs, end),
-            type.take(40), text.take(500))
-        append(sessionId, JSONObject().apply {
+        return appendMarker(session, atMs.coerceIn(session.startedAtMs, end), type, text)
+    }
+
+    /** Mark a set boundary inside the active capture without changing capture state. */
+    @Synchronized
+    fun markSetBoundary(sessionId: String, nowMs: Long = System.currentTimeMillis()): Marker? {
+        val session = sessions().firstOrNull { it.id == sessionId && it.active } ?: return null
+        val type = if (session.setInProgress) SET_END else SET_START
+        val atMs = nowMs.coerceAtLeast(session.latestSetBoundary?.atMs ?: session.startedAtMs)
+        return appendMarker(session, atMs, type, "")
+    }
+
+    private fun appendMarker(session: SessionSummary, atMs: Long, type: String, text: String): Marker {
+        val marker = Marker(UUID.randomUUID().toString(), atMs, type.take(40), text.take(500))
+        append(session.id, JSONObject().apply {
             put("at_ms", marker.atMs); put("kind", KIND_MARKER); put("marker_id", marker.id)
             put("marker_type", marker.type); put("text", marker.text)
         })
@@ -468,6 +486,8 @@ class GroundTruthCollector private constructor(private val context: Context) {
     }.buffered()
 
     companion object {
+        internal const val SET_START = "set_start"
+        internal const val SET_END = "set_end"
         private const val KIND_MARKER = "marker"
         private const val PREFS = "noop_ground_truth_collector"
         private const val MAX_RANGE_MS = 7L * 24 * 60 * 60 * 1_000

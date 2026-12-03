@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.R
 import com.noop.testcentre.GroundTruthCollector
+import com.noop.testcentre.GroundTruthCollector.Companion.SET_END
+import com.noop.testcentre.GroundTruthCollector.Companion.SET_START
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -116,6 +118,23 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
         }
 
         if (state.active) {
+            val activeSession = sessions.firstOrNull { it.active }
+            val setInProgress = activeSession?.setInProgress == true
+            NoopButton(
+                text = stringResource(if (setInProgress) R.string.ground_truth_set_end else R.string.ground_truth_set_start),
+                fullWidth = true,
+                enabled = activeSession != null,
+                onClick = {
+                    if (activeSession != null) {
+                        val marker = runCatching { collector.markSetBoundary(activeSession.id) }.getOrNull()
+                        if (marker == null) {
+                            Toast.makeText(context, R.string.ground_truth_set_marker_failed, Toast.LENGTH_SHORT).show()
+                        }
+                        state = collector.snapshot()
+                        sessions = collector.sessions()
+                    }
+                },
+            )
             NoopButton(
                 text = stringResource(R.string.ground_truth_add_marker),
                 kind = NoopButtonKind.Secondary,
@@ -283,6 +302,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                     listOf(
                         listOf(MARKER_MOMENT to R.string.ground_truth_marker_moment, MARKER_START to R.string.ground_truth_marker_start),
                         listOf(MARKER_END to R.string.ground_truth_marker_end, MARKER_ISSUE to R.string.ground_truth_marker_issue),
+                        listOf(SET_START to R.string.ground_truth_set_start, SET_END to R.string.ground_truth_set_end),
                     ).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             row.forEach { (type, label) ->
@@ -485,6 +505,8 @@ private fun coverageText(stats: GroundTruthCollector.CaptureStats): String {
 private fun markerTypeLabel(type: String): String = stringResource(when (type.lowercase()) {
     MARKER_START -> R.string.ground_truth_marker_start
     MARKER_END -> R.string.ground_truth_marker_end
+    SET_START -> R.string.ground_truth_set_start
+    SET_END -> R.string.ground_truth_set_end
     MARKER_ISSUE -> R.string.ground_truth_marker_issue
     else -> R.string.ground_truth_marker_moment
 })
