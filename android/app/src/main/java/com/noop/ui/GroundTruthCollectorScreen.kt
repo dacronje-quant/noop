@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
@@ -71,9 +73,9 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
         title = stringResource(R.string.ground_truth_title),
         subtitle = stringResource(R.string.ground_truth_subtitle),
     ) {
+        val activeSession = sessions.firstOrNull { it.active }
         NoopCard {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val activeSession = sessions.firstOrNull { it.active }
                 val activeStats = activeSession?.let { captureStats[it.id] }
                 Text(if (activeSession == null) stringResource(R.string.ground_truth_capture_status)
                     else stringResource(R.string.ground_truth_recording, formatDuration(nowMs - activeSession.startedAtMs)),
@@ -118,7 +120,6 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
         }
 
         if (state.active) {
-            val activeSession = sessions.firstOrNull { it.active }
             val setInProgress = activeSession?.setInProgress == true
             NoopButton(
                 text = stringResource(if (setInProgress) R.string.ground_truth_set_end else R.string.ground_truth_set_start),
@@ -139,7 +140,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                 text = stringResource(R.string.ground_truth_add_marker),
                 kind = NoopButtonKind.Secondary,
                 fullWidth = true,
-                onClick = { state.sessionId?.let { markerEditor = MarkerEditor(it, null, nowMs, MARKER_MOMENT, "") } },
+                onClick = { state.sessionId?.let { markerEditor = MarkerEditor(it, null, System.currentTimeMillis(), MARKER_MOMENT, "") } },
             )
             NoopButton(text = stringResource(R.string.ground_truth_stop), kind = NoopButtonKind.Destructive,
                 fullWidth = true, onClick = {
@@ -205,7 +206,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                         }
                     },
                     onDelete = { sessionPendingDelete = session },
-                    onAddMarker = { markerEditor = MarkerEditor(session.id, null, session.endedAtMs ?: nowMs, MARKER_MOMENT, "") },
+                    onAddMarker = { markerEditor = MarkerEditor(session.id, null, session.endedAtMs ?: System.currentTimeMillis(), MARKER_MOMENT, "") },
                     onEditMarker = { marker -> markerEditor = MarkerEditor(session.id, marker.id, marker.atMs, marker.type, marker.text) },
                     onEditStart = {
                         pickDateTime(context, session.startedAtMs, EARLIEST_EXPORT_MS,
@@ -281,7 +282,10 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             onDismissRequest = { markerEditor = null },
             title = { Text(stringResource(if (editor.markerId == null) R.string.ground_truth_add_marker else R.string.ground_truth_edit_marker)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         stringResource(
                             R.string.ground_truth_marker_times,
@@ -302,12 +306,13 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                     listOf(
                         listOf(MARKER_MOMENT to R.string.ground_truth_marker_moment, MARKER_START to R.string.ground_truth_marker_start),
                         listOf(MARKER_END to R.string.ground_truth_marker_end, MARKER_ISSUE to R.string.ground_truth_marker_issue),
-                        listOf(SET_START to R.string.ground_truth_set_start, SET_END to R.string.ground_truth_set_end),
+                        listOf(SET_START to R.string.ground_truth_set_start),
+                        listOf(SET_END to R.string.ground_truth_set_end),
                     ).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             row.forEach { (type, label) ->
                                 NoopButton(stringResource(label),
-                                    kind = if (editor.type == type) NoopButtonKind.Primary else NoopButtonKind.Secondary,
+                                    kind = if (editor.type.equals(type, ignoreCase = true)) NoopButtonKind.Primary else NoopButtonKind.Secondary,
                                     modifier = Modifier.weight(1f), onClick = { markerEditor = editor.copy(type = type) })
                             }
                         }

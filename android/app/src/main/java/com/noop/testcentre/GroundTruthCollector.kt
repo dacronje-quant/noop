@@ -9,6 +9,8 @@ import com.noop.data.WhoopRepository
 import com.noop.ingest.RawSensorExport
 import com.noop.protocol.Whoop5RawImu
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -41,10 +43,12 @@ class GroundTruthCollector private constructor(private val context: Context) {
         val markers: List<Marker>,
     ) {
         internal val latestSetBoundary: Marker?
-            get() = markers.lastOrNull { it.type == SET_START || it.type == SET_END }
+            get() = markers.lastOrNull {
+                it.type.equals(SET_START, ignoreCase = true) || it.type.equals(SET_END, ignoreCase = true)
+            }
 
         val setInProgress: Boolean
-            get() = latestSetBoundary?.type == SET_START
+            get() = active && latestSetBoundary?.type.equals(SET_START, ignoreCase = true)
     }
 
     data class Marker(val id: String, val atMs: Long, val type: String, val text: String)
@@ -214,7 +218,7 @@ class GroundTruthCollector private constructor(private val context: Context) {
     @Synchronized
     fun addMarker(sessionId: String, atMs: Long, type: String, text: String): Marker? {
         val session = sessions().firstOrNull { it.id == sessionId } ?: return null
-        val end = session.endedAtMs ?: System.currentTimeMillis()
+        val end = (session.endedAtMs ?: System.currentTimeMillis()).coerceAtLeast(session.startedAtMs)
         return appendMarker(session, atMs.coerceIn(session.startedAtMs, end), type, text)
     }
 
@@ -223,23 +227,26 @@ class GroundTruthCollector private constructor(private val context: Context) {
     fun markSetBoundary(sessionId: String, nowMs: Long = System.currentTimeMillis()): Marker? {
         val session = sessions().firstOrNull { it.id == sessionId && it.active } ?: return null
         val type = if (session.setInProgress) SET_END else SET_START
-        val atMs = nowMs.coerceAtLeast(session.latestSetBoundary?.atMs ?: session.startedAtMs)
+        val floorMs = maxOf(session.startedAtMs, session.latestSetBoundary?.atMs ?: session.startedAtMs)
+        val atMs = nowMs.coerceAtLeast(floorMs)
         return appendMarker(session, atMs, type, "")
     }
 
-    private fun appendMarker(session: SessionSummary, atMs: Long, type: String, text: String): Marker {
+    private fun appendMarker(session: SessionSummary, atMs: Long, type: String, text: String): Marker? {
         val marker = Marker(UUID.randomUUID().toString(), atMs, type.take(40), text.take(500))
-        append(session.id, JSONObject().apply {
-            put("at_ms", marker.atMs); put("kind", KIND_MARKER); put("marker_id", marker.id)
-            put("marker_type", marker.type); put("text", marker.text)
-        })
-        return marker
+        return runCatching {
+            append(session.id, JSONObject().apply {
+                put("at_ms", marker.atMs); put("kind", KIND_MARKER); put("marker_id", marker.id)
+                put("marker_type", marker.type); put("text", marker.text)
+            })
+            marker
+        }.getOrNull()
     }
 
     @Synchronized
     fun updateMarker(sessionId: String, marker: Marker): Boolean {
         val session = sessions().firstOrNull { it.id == sessionId } ?: return false
-        val end = session.endedAtMs ?: System.currentTimeMillis()
+        val end = (session.endedAtMs ?: System.currentTimeMillis()).coerceAtLeast(session.startedAtMs)
         return rewriteEvents(sessionId) { rows -> rows.map { row ->
             if (row.optString("kind") == KIND_MARKER && row.optString("marker_id") == marker.id)
                 JSONObject(row.toString()).apply {
@@ -261,7 +268,9 @@ class GroundTruthCollector private constructor(private val context: Context) {
         val staged = File(file.parentFile, ".${file.name}.tmp")
         return runCatching {
             staged.writeText(content)
-            check(staged.renameTo(file)) { "Could not commit marker edit" }
+            if (!staged.renameTo(file)) {
+                Files.move(staged.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         }.onFailure { staged.delete() }.isSuccess
     }
 
@@ -276,10 +285,13 @@ class GroundTruthCollector private constructor(private val context: Context) {
     fun stop(nowMs: Long = System.currentTimeMillis()): Snapshot {
         val before = snapshot()
         if (!before.active || before.sessionId == null) return before
-        append(before.sessionId, event(nowMs, "stop"))
-        ImuSessionFileStore(context).complete(before.sessionId, nowMs)
-        prefs.edit().putBoolean("active", false).putLong("endedAtMs", nowMs)
-            .putLong(sessionEndKey(before.sessionId), nowMs)
+        val latestMarkerAtMs = sessions().firstOrNull { it.id == before.sessionId }
+            ?.markers?.maxOfOrNull(Marker::atMs) ?: before.startedAtMs
+        val endMs = nowMs.coerceAtLeast(maxOf(before.startedAtMs, latestMarkerAtMs))
+        append(before.sessionId, event(endMs, "stop"))
+        ImuSessionFileStore(context).complete(before.sessionId, endMs)
+        prefs.edit().putBoolean("active", false).putLong("endedAtMs", endMs)
+            .putLong(sessionEndKey(before.sessionId), endMs)
             .apply()
         return snapshot()
     }
