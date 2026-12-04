@@ -28,81 +28,54 @@ class EffortDayCalibrationTest {
     @Test
     fun `the line is exactly this`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=195 src=override tanaka=187 peak=178 rhr=52 sustained=171 span=4",
+            "effort calib day=2026-09-25 hrmax=195 src=override formula=186 peak=178 rhr=52 sustained=171 span=4",
             StrainScorer.dayCalibrationLine(
                 day = "2026-09-25", hrmax = 195.0, hrmaxSource = "override",
-                tanaka = 187.0, observedPeak = 178.0, restingHR = 52.0,
+                formula = 186.0, observedPeak = 178.0, restingHR = 52.0,
             ) + StrainScorer.sustainedPeakField(171.0) + StrainScorer.sustainedPeakSpanField(4L),
         )
     }
 
-    /**
-     * An age-less profile has no formula value and a day with no heart rate has no peak. Both must say
-     * so: printing 0 would make "we never measured it" indistinguishable from a reading of zero, and this
-     * line exists to be subtracted from.
-     */
     @Test
     fun `missing values render as nil not zero`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=nil src=default tanaka=nil peak=nil rhr=60 sustained=nil span=nil",
+            "effort calib day=2026-09-25 hrmax=nil src=default formula=nil peak=nil rhr=60 sustained=nil span=nil",
             StrainScorer.dayCalibrationLine(
                 day = "2026-09-25", hrmax = null, hrmaxSource = "default",
-                tanaka = null, observedPeak = null, restingHR = 60.0,
+                formula = null, observedPeak = null, restingHR = 60.0,
             ) + StrainScorer.sustainedPeakField(null) + StrainScorer.sustainedPeakSpanField(null),
         )
     }
 
-    /**
-     * The three source words are disjoint, and none of them is `effort score`'s `provided` — the whole
-     * point is that the word on this line resolves the one on that line.
-     */
     @Test
     fun `the source words are disjoint and not provided`() {
-        val words = listOf("override", "tanaka", "default")
+        val words = listOf("override", "measured", "gellish", "default")
         assertEquals(words.size, words.toSet().size)
         assertFalse(words.contains("provided"))
     }
 
     // ---- end to end, through the engine ----
 
-    /**
-     * A manual override must read as `override`, with the formula value still printed beside it. That
-     * pair is the step-0 question in one line: an override of 195 on a profile Tanaka puts at 187 is a
-     * day scored 8 bpm higher than the formula would have.
-     */
     @Test
-    fun `an override is named as one and still prints tanaka`() {
+    fun `an override is named as one and still prints formula`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=195 src=override tanaka=187 peak=178 rhr=60 sustained=178 span=4",
+            "effort calib day=2026-09-25 hrmax=195 src=override formula=186 peak=178 rhr=60 sustained=178 span=4",
             calibLine(age = 30.0, maxHROverride = 195.0, peakBpm = 178),
         )
     }
 
-    /**
-     * With no override the day runs on the formula, and `hrmax` and `tanaka` are then the same number. A
-     * reader seeing them agree knows no setting was in force without having to know the profile.
-     */
     @Test
-    fun `no override is named tanaka and agrees with it`() {
+    fun `no override is named gellish and agrees with it`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=187 src=tanaka tanaka=187 peak=178 rhr=60 sustained=178 span=4",
+            "effort calib day=2026-09-25 hrmax=186 src=gellish formula=186 peak=178 rhr=60 sustained=178 span=4",
             calibLine(age = 30.0, maxHROverride = null, peakBpm = 178),
         )
     }
 
-    /**
-     * No age, no override: [StrainScorer.strain] substitutes its own default internally, and the line
-     * reports THAT number rather than null, because it is the yardstick the day was really scored
-     * against. `tanaka` is null, since without an age there is no formula value, and that is the honest
-     * half.
-     *
-     * The null version of this was the first draft, and it made the line contradict `effort score` about
-     * the same day: that line prints the substituted 190 while this one claimed there was no HRmax.
-     */
     @Test
     fun `an ageless profile reports the substituted default`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=190 src=default tanaka=nil peak=178 rhr=60 sustained=178 span=4",
+            "effort calib day=2026-09-25 hrmax=190 src=default formula=nil peak=178 rhr=60 sustained=178 span=4",
             calibLine(age = 0.0, maxHROverride = null, peakBpm = 178),
         )
     }
@@ -276,7 +249,7 @@ class EffortDayCalibrationTest {
     fun `the calib and score lines agree about the same day`() {
         val cases = listOf(
             Triple(30.0, 195.0, "override") to "provided",
-            Triple(30.0, null, "tanaka") to "provided",
+            Triple(30.0, null, "gellish") to "provided",
             Triple(0.0, null, "default") to "default",
         )
         for ((profileCase, expectedWord) in cases) {

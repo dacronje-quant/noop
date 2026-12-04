@@ -442,15 +442,16 @@ object WorkoutDetector {
             f.restingHR = restHR
             f.hrFloor = hrFloor
 
+            // The day's value from the caller; without one, the same resolver the day would use (#2438 step 0).
             val effMaxHR: Double?
             val hrmaxSource: String
             if (maxHR != null) {
                 effMaxHR = maxHR
                 hrmaxSource = "caller"
             } else {
-                val (est, src) = StrainScorer.estimateHRmax(hrSeg.map { it.bpm.toDouble() }, age)
-                effMaxHR = if (est == 0.0) null else est
-                hrmaxSource = src
+                val resolved = MaxHeartRate.resolve(override = null, age = age ?: 0.0)
+                effMaxHR = resolved.bpm
+                hrmaxSource = resolved.source.rawValue
             }
 
             val hrTs = hrSeg.map { it.ts }
@@ -549,8 +550,11 @@ object WorkoutDetector {
 
                 val avg = bpms.sum() / bpms.size.toDouble()
                 val peak = window.maxOf { it.bpm }
+                // A bout is a workout: its time below 50 % HRR counts too (#2438).
                 val strain = StrainScorer.strain(
-                    window, effMaxHR, restHR, effortMethod, profile?.sex ?: "male")
+                    window, effMaxHR, restHR, effortMethod, profile?.sex ?: "male",
+                    lowIntensity = StrainScorer.LowIntensity.Counted,
+                )
 
                 sessions.add(
                     ExerciseSession(

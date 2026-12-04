@@ -4,6 +4,11 @@ import com.noop.data.HrSample
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.ln1p
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.nextDown
+import kotlin.math.pow
 import kotlin.math.roundToLong
 
 /*
@@ -66,6 +71,127 @@ object StrainScorer {
     /** Wall-clock coverage (seconds) qualifying a sparse stream. 600 s = 10 min, matching the dense
      *  gate's ≈10 min of 600 × 1 Hz samples, so both cadences trust the number at the same age. */
     const val minSpanSeconds: Int = 600
+    /** A workout's own score asks for five minutes instead of a day's ten (DX23876/noop#80). */
+    const val minSessionSeconds: Int = 300
+    const val minSessionReadings: Int = 10
+
+    /** Whether [hr] is enough to score: a day needs [minReadings], or [minSparseReadings] over [minSpanSeconds];
+     *  a workout needs [minSessionReadings] over [minSessionSeconds] (or [minSparseReadings] once spanning
+     *  [minSpanSeconds]), its last reading standing for the mean gap. Mirrors Swift `hasEnoughHeartRate`. */
+    fun hasEnoughHeartRate(hr: List<HrSample>, lowIntensity: LowIntensity): Boolean {
+        val first = hr.minOfOrNull { it.ts } ?: 0L
+        val last = hr.maxOfOrNull { it.ts } ?: 0L
+        val span = last - first
+        if (lowIntensity is LowIntensity.Counted) {
+            // From ten minutes on the day's reading floor holds: a handful of strays across an hour is no trace.
+            val minCount = if (span >= minSpanSeconds) minSparseReadings else minSessionReadings
+            if (hr.size < minCount) return false
+            return span.toDouble() * hr.size.toDouble() / (hr.size - 1).toDouble() >= minSessionSeconds.toDouble() - 5.0
+        }
+        return hr.size >= minReadings || (hr.size >= minSparseReadings && span >= minSpanSeconds)
+    }
+
+    // ---- Effort curve (#2438) ----
+
+    /** Scale of the log curve. */
+    const val effortCurveA: Double = 5.4591
+    /** Load at which the log curve bends. */
+    const val effortCurveK: Double = 12.2245
+    /** Growth of a minute's weight per 10 % HRR. */
+    const val effortWeightBeta: Double = 0.5646
+    /** Intensity (% HRR) at which one minute weighs 1: the middle of zone 1. */
+    const val effortWeightReference: Double = 55.0
+    /** Below this intensity (% HRR) a minute weighs almost nothing; the step is [effortFloorWidth] wide. */
+    const val effortFloor: Double = 20.0
+    const val effortFloorWidth: Double = 3.0
+    /** Exponent of the soft cap at 21. */
+    const val effortCapExponent: Double = 8.0
+    /** A day counts heart rate from this intensity (% HRR), inside workouts and out.
+     *  A workout's own score counts below it too ([LowIntensity.Counted]). */
+    const val effortOutsideWorkoutFloor: Double = 50.0
+
+    /** Whether heart rate below [effortOutsideWorkoutFloor] counts. Mirrors Swift `LowIntensity`. */
+    sealed class LowIntensity {
+        /** Everywhere: the series is one workout. */
+        data object Counted : LowIntensity()
+        /** A day with these workouts (`[start, end)` half-open, unix seconds): below the floor nothing counts,
+         *  inside a workout or not, and the day never scores below any of them, each scored from its own
+         *  readings as [Counted] scores it. */
+        data class Day(val workouts: List<Pair<Long, Long>> = emptyList()) : LowIntensity()
+    }
+
+    /** Weight of one minute at intensity [x] (% HRR): e^(beta (x − 55) / 10), faded out below 20 % HRR. */
+    fun effortWeight(x: Double): Double {
+        val z = max(-50.0, min(50.0, (x - effortFloor) / effortFloorWidth))
+        return exp(effortWeightBeta * (x - effortWeightReference) / 10.0) / (1.0 + exp(-z))
+    }
+
+    /** A load on WHOOP's 0–21 axis: a × ln(1 + load / k), softly capped below 21. */
+    fun effortScore21(load: Double): Double {
+        val b = effortCurveA * ln1p(max(0.0, load) / effortCurveK)
+        if (b <= 0.0) return 0.0
+        val p = effortCapExponent
+        val m = max(b, 21.0)
+        return min(21.0 * b / (m * ((b / m).pow(p) + (21.0 / m).pow(p)).pow(1.0 / p)), 21.0.nextDown())
+    }
+
+    /** A load on NOOP's 0–100 Effort axis, two decimals, never 100. */
+    fun effortValue(load: Double): Double {
+        val value = effortScore21(load) / whoopMaxStrain * maxStrain
+        return min((value * 100.0).roundToLong().toDouble() / 100.0, maxStrain - 0.01)
+    }
+
+    /** The load of a heart-rate series: each reading's [effortWeight] × its minutes. */
+    internal fun effortLoad(
+        hr: List<HrSample>,
+        restingHR: Double,
+        hrReserve: Double,
+        durations: List<Double>,
+        countsBelowFloor: Boolean,
+    ): Double {
+        var load = 0.0
+        for (i in hr.indices) {
+            val x = pctHRR(hr[i].bpm.toDouble(), restingHR, hrReserve)
+            if (x < effortOutsideWorkoutFloor && !countsBelowFloor) continue
+            load += effortWeight(x) * durations[i]
+        }
+        return load
+    }
+
+    /** The load [lowIntensity] gives a series (time-ordered). Mirrors Swift `effortLoad`. */
+    internal fun effortLoad(
+        hr: List<HrSample>,
+        restingHR: Double,
+        hrReserve: Double,
+        lowIntensity: LowIntensity,
+    ): Double = when (lowIntensity) {
+        is LowIntensity.Counted ->
+            effortLoad(hr, restingHR, hrReserve, sampleDurationsMinutes(hr), countsBelowFloor = true)
+        is LowIntensity.Day -> {
+            val day = effortLoad(hr, restingHR, hrReserve, sampleDurationsMinutes(hr), countsBelowFloor = false)
+            var strongest = 0.0
+            for ((startTs, endTs) in lowIntensity.workouts) {
+                val lower = firstIndexAtOrAfter(hr, startTs)
+                val upper = firstIndexAtOrAfter(hr, endTs)
+                if (lower >= upper) continue
+                val readings = hr.subList(lower, upper)
+                val wLoad = effortLoad(readings, restingHR, hrReserve, sampleDurationsMinutes(readings), countsBelowFloor = true)
+                if (wLoad > strongest) strongest = wLoad
+            }
+            max(day, strongest)
+        }
+    }
+
+    /** The first index of time-ordered [hr] whose reading is at or after [ts] (`hr.size` when none is). */
+    private fun firstIndexAtOrAfter(hr: List<HrSample>, ts: Long): Int {
+        var low = 0
+        var high = hr.size
+        while (low < high) {
+            val mid = (low + high) / 2
+            if (hr[mid].ts < ts) low = mid + 1 else high = mid
+        }
+        return low
+    }
 
     /** Top of the Effort scale (was 21.0 — rescaled to 0–100 for "Effort"). */
     const val maxStrain: Double = 100.0
@@ -77,7 +203,7 @@ object StrainScorer {
      * Map any value on WHOOP's 0–21 Day Strain axis onto NOOP's current 0–[maxStrain] Effort axis.
      * This is a value conversion rather than a one-off threshold constant so every range boundary
      * inherited from the 0–21 scale uses the same proportional mapping.
-     * Swift twin: `StrainScorer.effortValue`. Multiplies by the pre-divided ratio so the result is
+     * Swift counterpart: `StrainScorer.effortValue(fromWhoopStrain:)`. Multiplies by the pre-divided ratio so the result is
      * bit-identical to the importers' existing rescale of the same fact
      * (WhoopCsvImporter.DAY_STRAIN_TO_EFFORT_SCALE, Swift's dayStrainToEffortScale);
      * `value * maxStrain / whoopMaxStrain` disagrees with them by an ULP on about a quarter of inputs.
@@ -522,13 +648,10 @@ object StrainScorer {
      */
     fun dayCalibrationLine(
         day: String, hrmax: Double?, hrmaxSource: String,
-        tanaka: Double?, observedPeak: Double?, restingHR: Double,
+        formula: Double?, observedPeak: Double?, restingHR: Double,
     ): String =
-        // The formatters live on WorkoutDetector, where `effort bout` needed them first. Sharing them
-        // rather than copying is what keeps a day line and a bout line in the same log rounding the same
-        // way; a second copy would be free to drift, and these two lines are read side by side.
         "effort calib day=$day hrmax=${WorkoutDetector.round0(hrmax)}" +
-            " src=$hrmaxSource tanaka=${WorkoutDetector.round0(tanaka)}" +
+            " src=$hrmaxSource formula=${WorkoutDetector.round0(formula)}" +
             " peak=${WorkoutDetector.round0(observedPeak)} rhr=${WorkoutDetector.round0(restingHR)}"
 
     /**
@@ -643,6 +766,7 @@ object StrainScorer {
      * purpose: the scanner's claim patterns require it, so a "Byte-identical to ..." sentence reads as
      * a claim to a human while the ledger sees nothing.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun scoreFunnelLine(
         day: String,
         hrSamples: Int,
@@ -650,7 +774,7 @@ object StrainScorer {
         maxHR: Double,
         maxHRProvided: Boolean,
         restingHR: Double,
-        method: Method,
+        method: Method = Method.EDWARDS,
         trimp: Double?,
         strain: Double?,
         zoneMinutes: List<Double>? = null,
@@ -658,11 +782,8 @@ object StrainScorer {
         "effort score day=$day hr=$hrSamples enough=$enough" +
             " hrMax=${round1(maxHR)}(${if (maxHRProvided) "provided" else "default"})" +
             " rhr=${round1(restingHR)} reserve=${round1(maxHR - restingHR)}" +
-            " method=${method.name.lowercase()}" +
+            " method=curve2438" +
             " trimp=${trimp?.let { round1(it) } ?: "n/a"} strain=${strain?.let { round1(it) } ?: "n/a"}" +
-            // Per-zone minutes, appended last so every field before this one keeps its position and the
-            // existing parsers are unaffected. Absent rather than zeroed when the reserve is invalid: a
-            // refused day has no zones, and six zeros would read as a day spent entirely below zone 1.
             (zoneMinutes?.takeIf { it.size == 6 }
                 ?.let { z -> (0..5).joinToString("") { " z$it=${round1(z[it])}" } }
                 ?: " zones=n/a")
@@ -686,68 +807,36 @@ object StrainScorer {
      * @param sex "male"/"female" — selects the Banister coefficient (ignored by Edwards).
      * @param denominator log-map D (default [strainDenominator]).
      */
+    @Suppress("UNUSED_PARAMETER")
     fun strain(
         hr: List<HrSample>,
         maxHR: Double? = null,
         restingHR: Double = defaultRestingHR,
         method: Method = Method.EDWARDS,
         sex: String = "male",
-        // null (the default) resolves to the denominator that BELONGS to [method] — Edwards' 7201, or
-        // Banister's sex-dependent ceiling. Pass a value only to override.
         denominator: Double? = null,
-        // Optional diagnostic sink. Null by default and the line is built ONLY when one is supplied, so a
-        // scoring pass that nobody is watching pays nothing — which matters because a pass re-scores many
-        // days. Callers hand this in for the day worth explaining, not for all of them.
+        lowIntensity: LowIntensity = LowIntensity.Day(),
         diag: ((String) -> Unit)? = null,
         day: String = "",
     ): Double? {
-        val resolvedDenominator = denominator ?: logMapDenominator(method, sex)
         val effMax = maxHR ?: defaultMaxHR().toDouble()
-        // Enough data to trust the score: a dense stream (≥ minReadings) OR a sparse-but-sustained
-        // one spanning ≥ minSpanSeconds with a sample floor (#482 — the 5/MG's ~30 s HR cadence).
-        val enoughData = when {
-            hr.size >= minReadings -> true
-            hr.size >= minSparseReadings -> {
-                val tss = hr.map { it.ts }
-                (tss.maxOrNull() ?: 0L) - (tss.minOrNull() ?: 0L) >= minSpanSeconds
-            }
-            else -> false
-        }
+        val enoughData = hasEnoughHeartRate(hr, lowIntensity)
         if (!enoughData || effMax <= restingHR) {
-            // The refusal is the half a bare number cannot show: null here and 0.0 on a calm day look
-            // identical on the ring, and only one of them is a measurement.
             diag?.let {
-                it(scoreFunnelLine(day, hr.size, enoughData, effMax, maxHR != null, restingHR, method,
+                it(scoreFunnelLine(day, hr.size, enoughData, effMax, maxHR != null, restingHR,
                                    trimp = null, strain = null))
             }
             return null
         }
 
-        val durations = sampleDurationsMinutes(hr)
         val hrReserve = effMax - restingHR
 
-        val trimp: Double = when (method) {
-            Method.BANISTER -> {
-                val c = banisterCoefficients(sex.lowercase().startsWith("f"))
-                // Excess over the sedentary baseline for the SAME span, floored at zero. Without this a
-                // desk day scores ~45 on a 0-100 axis whose bottom is supposed to be no exertion (#1624).
-                banisterTRIMP(hr, restingHR, hrReserve, durations, c,
-                    floorRatePerMinute = banisterBaselineRatePerMinute(c))
-            }
-            Method.EDWARDS -> {
-                edwardsTRIMP(hr, restingHR, hrReserve, durations)
-            }
-        }
-        val scored = trimpToStrain(trimp, resolvedDenominator)
+        val load = effortLoad(hr, restingHR, hrReserve, lowIntensity)
+        val scored = effortValue(load)
         diag?.let {
-            // Walked only inside this let, so a normal scoring pass never pays for a diagnostic nobody
-            // is reading: it is a second O(n) pass and analyzeRecent's prep is already the expensive
-            // half. `hrReserve` is safe here, the refusal path above already returned for
-            // `effMax <= restingHR`. Emitted under BOTH methods on purpose: the zones describe what the
-            // day WAS, not how it was scored, and #2438 fits an Edwards-shaped model either way.
-            val zones = zoneMinutes(hr, restingHR, hrReserve, durations)
-            it(scoreFunnelLine(day, hr.size, enoughData, effMax, maxHR != null, restingHR, method,
-                               trimp = trimp, strain = scored, zoneMinutes = zones))
+            val zones = zoneMinutes(hr, restingHR, hrReserve, sampleDurationsMinutes(hr))
+            it(scoreFunnelLine(day, hr.size, enoughData, effMax, maxHR != null, restingHR,
+                               trimp = load, strain = scored, zoneMinutes = zones))
         }
         return scored
     }

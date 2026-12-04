@@ -450,14 +450,16 @@ public enum WorkoutDetector {
         f.restingHR = restHR
         f.hrFloor = hrFloor
 
+        // The day's value from the caller; without one, the same resolver the day would use. The detector's
+        // own observed-percentile estimate is gone (#2438 step 0): a bout must be held to its day's maximum.
         let effMaxHR: Double?
         let hrmaxSource: String
         if let m = maxHR {
             effMaxHR = m; hrmaxSource = "caller"
         } else {
-            let (est, src) = StrainScorer.estimateHRmax(hrSeg.map { $0.bpm }, age: age)
-            effMaxHR = est == 0.0 ? nil : est
-            hrmaxSource = src
+            let resolved = MaxHeartRate.resolve(override: nil, age: age ?? 0)
+            effMaxHR = resolved.bpm
+            hrmaxSource = resolved.source.rawValue
         }
 
         let hrTs = hrSeg.map { $0.ts }
@@ -548,8 +550,10 @@ public enum WorkoutDetector {
             guard !bpms.isEmpty else { f.droppedNoHR += 1; continue }   // degenerate bout, no HR samples
             let avg = bpms.reduce(0, +) / Double(bpms.count)
             let peak = Int(bpms.max()!.rounded())
+            // A bout is a workout: its time below 50 % HRR counts too (#2438).
             let strain = StrainScorer.strain(hrSamples, maxHR: effMaxHR, restingHR: restHR,
-                                             method: effortMethod, sex: profile?.sex ?? "male")
+                                             method: effortMethod, sex: profile?.sex ?? "male",
+                                             lowIntensity: .counted)
 
             sessions.append(ExerciseSession(
                 start: effStart, end: end, avgHR: avg, peakHR: peak, strain: strain,

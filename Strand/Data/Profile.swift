@@ -199,12 +199,17 @@ final class ProfileStore: ObservableObject {
     /// therefore did nothing until the day stopped being today. Both views now read this, so the live
     /// value and the stored day are scored against one number.
     var effortHRmax: Double? {
-        if hrMaxOverride > 0 { return Double(hrMaxOverride) }
-        return age > 0 ? StrainScorer.tanakaHRmax(age: Double(age)) : nil
+        MaxHeartRate.resolve(
+            overrideBpm: hrMaxOverride, age: Double(age),
+            measured: MaxHeartRate.Level(stored: d.string(forKey: MaxHeartRate.measuredLevelKey))?.bpm).bpm
     }
 
-    /// Tanaka estimate unless overridden.
-    var hrMax: Int { hrMaxOverride > 0 ? hrMaxOverride : Int((208 - 0.7 * Double(age)).rounded()) }
+    /// Manual override, measured workout level, else Gellish estimate (`MaxHeartRate`).
+    var hrMax: Int {
+        MaxHeartRate.resolve(
+            overrideBpm: hrMaxOverride, age: Double(age),
+            measured: MaxHeartRate.Level(stored: d.string(forKey: MaxHeartRate.measuredLevelKey))?.bpm).wholeBpm
+    }
 
     /// Personalized zone starts after enforcing the same five-value invariant as `HRZones`.
     var customHRZoneLowerBounds: [Double]? {

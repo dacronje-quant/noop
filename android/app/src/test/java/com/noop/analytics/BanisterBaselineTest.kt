@@ -26,8 +26,18 @@ class BanisterBaselineTest {
         }
     }
 
-    private fun score(hr: List<com.noop.data.HrSample>, method: StrainScorer.Method): Double? =
-        StrainScorer.strain(hr = hr, maxHR = max, restingHR = rest, method = method, sex = "male")
+    private fun score(hr: List<com.noop.data.HrSample>, method: StrainScorer.Method): Double {
+        val durations = StrainScorer.sampleDurationsMinutes(hr)
+        val hrReserve = max - rest
+        val trimp = when (method) {
+            StrainScorer.Method.EDWARDS -> StrainScorer.edwardsTRIMP(hr, rest, hrReserve, durations)
+            StrainScorer.Method.BANISTER -> {
+                val c = StrainScorer.banisterCoefficients(sexF = false)
+                StrainScorer.banisterTRIMP(hr, rest, hrReserve, durations, c, StrainScorer.banisterBaselineRatePerMinute(c))
+            }
+        }
+        return StrainScorer.trimpToStrain(trimp, StrainScorer.logMapDenominator(method, "male"))
+    }
 
     @Test
     fun `a sedentary day scores zero under BOTH methods`() {

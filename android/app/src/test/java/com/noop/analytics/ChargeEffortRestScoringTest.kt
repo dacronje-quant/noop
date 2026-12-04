@@ -87,23 +87,23 @@ class ChargeEffortRestScoringTest {
         (0 until n).map { HrSample(deviceId = "t", ts = it.toLong(), bpm = bpm) }
 
     @Test
-    fun effort_edwardsZoneGoldens_onZeroHundredScale() {
+    fun effort_curveGoldens_onZeroHundredScale() {
         // restingHR 60, maxHR 160 → hrReserve 100 → %HRR = bpm − 60.
-        // zone1 (50–60%): bpm 115 → trimp 10 → 27.00
+        // 10 min at 55% HRR (115 bpm) → WHOOP-fitted curve = 15.54
         assertEquals(
-            27.0,
+            15.54,
             StrainScorer.strain(hrConstant(115), maxHR = 160.0, restingHR = 60.0)!!,
             EPS,
         )
-        // zone3 (70–80%): bpm 135 → trimp 30 → 38.66
+        // 10 min at 75% HRR (135 bpm) → 32.79
         assertEquals(
-            38.66,
+            32.79,
             StrainScorer.strain(hrConstant(135), maxHR = 160.0, restingHR = 60.0)!!,
             EPS,
         )
-        // zone5 (≥90%): bpm 155 → trimp 50 → 44.27
+        // 10 min at 95% HRR (155 bpm) → 56.54
         assertEquals(
-            44.27,
+            56.54,
             StrainScorer.strain(hrConstant(155), maxHR = 160.0, restingHR = 60.0)!!,
             EPS,
         )

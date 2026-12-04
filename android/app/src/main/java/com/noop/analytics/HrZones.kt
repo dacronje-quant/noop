@@ -100,22 +100,15 @@ object HrZones {
     fun tanakaMaxHR(age: Double): Double = 208.0 - 0.7 * age
 
     /**
-     * Build the 5-zone set from age (Tanaka) or a manual [maxHROverride].
+     * Build the 5-zone set from age ([MaxHeartRate], Gellish) or a manual [maxHROverride].
      *
      * @param age age in years (used only when [maxHROverride] is null).
      * @param maxHROverride explicit HRmax (bpm); when provided, `source == "manual"`.
      */
     fun zones(age: Double, maxHROverride: Double? = null, customLowerBounds: List<Double>? = null): HrZoneSet {
-        val maxHR: Double
-        val source: String
-        if (maxHROverride != null) {
-            maxHR = maxHROverride
-            source = "manual"
-        } else {
-            maxHR = tanakaMaxHR(age)
-            source = "tanaka"
-        }
-        return zones(maxHR, source, customLowerBounds)
+        val resolved = MaxHeartRate.resolve(override = maxHROverride, age = age)
+        val source = if (resolved.source == MaxHeartRate.Source.OVERRIDE) "manual" else resolved.source.rawValue
+        return zones(resolved.wholeBpm.toDouble(), source, customLowerBounds)
     }
 
     /**

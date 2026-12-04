@@ -49,11 +49,10 @@ final class StrainScorerTests: XCTestCase {
         XCTAssertEqual(StrainScorer.trimpToStrain(100), 51.96, accuracy: 1e-2)
     }
 
-    func testStrainGoldenEdwardsZone5() {
-        // 600 z5 samples at 1 Hz, resting 60, max 190. TRIMP = 600*5*(1/60)=50.
-        // Effort = 100*ln(51)/ln(7201) = 44.27 (was 9.3 on the 0–21 axis).
+    func testStrainGoldenHighIntensity() {
+        // 600 samples at 185 bpm (96.15% HRR), resting 60, max 190 → WHOOP-fitted Effort curve = 58.03.
         let s = StrainScorer.strain(hr(185, 600), maxHR: 190, restingHR: 60)
-        XCTAssertEqual(s!, 44.27, accuracy: 1e-2)
+        XCTAssertEqual(s!, 58.03, accuracy: 1e-2)
     }
 
     /// #137 (partial-day sanity, PR #236 review): an imported ride is a short HR ISLAND — a 1–2 h
