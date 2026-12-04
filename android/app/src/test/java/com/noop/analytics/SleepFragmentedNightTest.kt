@@ -172,4 +172,27 @@ class SleepFragmentedNightTest {
         assertTrue("unexpected sparseBridge detail format: $bridge",
             bridge!!.contains("sparse=false fragmentedToNothing=true gapMin="))
     }
+
+    /** Five hours asleep, a 25-minute stir, then a 55-minute last stretch. Mirrors Swift. */
+    @Test
+    fun aShortLastStretchThatContinuesTheNightIsKept() {
+        val grav = still(0, 300) + moving(300, 325) + still(325, 380)
+        val lines = ArrayList<String>()
+        val sessions = SleepStager.detectSleep(hr = hr1Hz(0, 380, 50), gravity = grav, traceSink = { lines.add(it) })
+        val lastEnd = sessions.maxOfOrNull { it.end } ?: 0L
+        assertTrue("the wake must be at the tail's end.\n" + lines.joinToString("\n"), lastEnd >= at(375))
+        assertTrue("the tail must be kept by the continuation rule.\n" + lines.joinToString("\n"),
+            lines.any { it.contains("gate=minSleepMinTail") })
+    }
+
+    /** A short still stretch hours after the night is not its tail: the floor still drops it. Mirrors Swift. */
+    @Test
+    fun aShortStretchLongAfterTheNightIsStillDropped() {
+        val grav = still(0, 300) + moving(300, 420) + still(420, 475)
+        val lines = ArrayList<String>()
+        val sessions = SleepStager.detectSleep(hr = hr1Hz(0, 475, 50), gravity = grav, traceSink = { lines.add(it) })
+        val lastEnd = sessions.maxOfOrNull { it.end } ?: 0L
+        assertTrue(lines.joinToString("\n"), lastEnd < at(400))
+        assertFalse(lines.joinToString("\n"), lines.any { it.contains("gate=minSleepMinTail") })
+    }
 }

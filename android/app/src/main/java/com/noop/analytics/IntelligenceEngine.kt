@@ -1132,14 +1132,19 @@ object IntelligenceEngine {
             // night" is checked rather than assumed. A day that HAS stored sessions is left alone whoever
             // owns it: inferring a night from heart rate when the device recorded a real one would be
             // strictly worse evidence replacing better.
-            val providedSleep: List<DetectedSleep> = if (grav.size < 2) {
+            // The NIGHT, not the window. The window reaches 30 hours back, so a strap whose history
+            // offload stalled kept rows from the day before yesterday in it while this night had none
+            // — and the fallback below stayed shut (#2890). `nightMotionRows` asks what this gate
+            // always meant to ask. Mirrors Swift `IntelligenceEngine`.
+            val nightGrav = SleepStager.nightMotionRows(grav, dayMidnight)
+            val providedSleep: List<DetectedSleep> = if (nightGrav < 2) {
                 val stored = repo.sleepSessionsForDevice(owner, from, to, 4000)
                     .mapNotNull { AnalyticsEngine.sleepSessionFromProvided(it) }
                 when {
                     owner != importedDeviceId && stored.isNotEmpty() -> {
                         dayDiag(SleepStagerTrace.hrOnlyGateLine(
                             day = day, attempted = false, reason = "stored-hypnogram",
-                            gravRows = grav.size, storedNights = stored.size,
+                            gravRows = nightGrav, windowGravRows = grav.size, storedNights = stored.size,
                         ))
                         stored
                     }
@@ -1149,13 +1154,13 @@ object IntelligenceEngine {
                         // so the heart-rate fallback stays out of it.
                         dayDiag(SleepStagerTrace.hrOnlyGateLine(
                             day = day, attempted = false, reason = "stored-sessions-exist",
-                            gravRows = grav.size, storedNights = stored.size,
+                            gravRows = nightGrav, windowGravRows = grav.size, storedNights = stored.size,
                         ))
                         emptyList()
                     }
                     else -> {
                         // Reachable for ANY owner now, which widens this past the 5/MG it was built for:
-                        // a WHOOP 4.0 day that banked nothing at all (`grav.size < 2`, no stored night)
+                        // a WHOOP 4.0 day that banked nothing at all (`nightGrav < 2`, no stored night)
                         // also lands here, where the owner check previously blocked it. A normal 4.0 day
                         // is untouched — it streams gravity, so it never reaches this gate — and a day
                         // with no motion has too little of anything to clear `minSleepMin`, but "too
@@ -1163,7 +1168,7 @@ object IntelligenceEngine {
                         // [DetectedSleep.hrOnly] like every other.
                         dayDiag(SleepStagerTrace.hrOnlyGateLine(
                             day = day, attempted = true, reason = "no-motion-no-hypnogram",
-                            gravRows = grav.size, storedNights = 0,
+                            gravRows = nightGrav, windowGravRows = grav.size, storedNights = 0,
                         ))
                         SleepStager.hrOnlySessions(day, hr, rr, resp, traceSink = ::dayDiag)
                     }

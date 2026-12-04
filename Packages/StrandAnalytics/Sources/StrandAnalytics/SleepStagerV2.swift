@@ -505,6 +505,24 @@ public enum SleepStagerV2 {
         remLatencyPenalty * min(1.0, max(0.0, 1.0 - minutesSinceOnset / remLatencyMinutes))
     }
 
+    // ── the deep-latency guard ─────────────────────────────────────────────────────────────────────────
+
+    /// Log-odds penalty applied to the DEEP emission at sleep onset: the twin of `remLatencyPenalty`, with the
+    /// same magnitude for the same reason (strong suppression that sufficient evidence still overcomes).
+    /// Descent into N3 runs through N1 and N2, so the first N3 comes minutes after onset, not at it.
+    /// From ayiskakov/noop (f72432822).
+    static let deepLatencyPenalty = 3.0
+
+    /// Minutes over which `deepLatencyPenalty` decays linearly to zero, measured from sleep ONSET (the same
+    /// origin as the REM guard). Twenty minutes sits inside the classic first-cycle descent.
+    static let deepLatencyMinutes = 20.0
+
+    /// The deep guard: `deepLatencyPenalty` at (and before) sleep onset, decaying linearly to 0 at
+    /// `deepLatencyMinutes` after it. Clamped to `[0, penalty]` exactly like `remLatencyGuard`.
+    static func deepLatencyGuard(_ minutesSinceOnset: Double) -> Double {
+        deepLatencyPenalty * min(1.0, max(0.0, 1.0 - minutesSinceOnset / deepLatencyMinutes))
+    }
+
     /// Soft sleep-cycle prior added to the log-emission: deep concentrated early (decays, never hard-wiped);
     /// REM suppressed around sleep onset (REM latency) then rising toward morning.
     ///
@@ -647,9 +665,10 @@ public enum SleepStagerV2 {
         // minutes `features()` stamped on every epoch. No sustained run → 0.0, i.e. the window start.
         let originMin = sustainedSleepOnset(provisional).map { feats[$0].minutesSinceOnset } ?? 0.0
 
-        // PASS 2 — apply the guard against minutes since THAT onset and re-run the lattice.
+        // PASS 2 — apply the REM- and deep-latency guards against minutes since THAT onset and re-run the lattice.
         for i in feats.indices {
             seq[i]["rem"]! -= remLatencyGuard(feats[i].minutesSinceOnset - originMin)
+            seq[i]["deep"]! -= deepLatencyGuard(feats[i].minutesSinceOnset - originMin)
         }
         return viterbi(seq)
     }
