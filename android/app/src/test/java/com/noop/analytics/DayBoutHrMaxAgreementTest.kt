@@ -65,12 +65,8 @@ class DayBoutHrMaxAgreementTest {
     }
 
     /**
-     * The fix, end to end — and it is a DETECTION change, not only a scoring one.
-     *
-     * A 138 bpm bout is 61.4% HRR against the day's Tanaka 187 (zone 2) but 57.8% against an observed 195
-     * (zone 1). The detector's z2+ qualification gate needs half the bout in zone 2 or above, so before
-     * the fix this workout was DROPPED — by a standard its own day never applied. It is now detected, and
-     * carries the day's HRmax.
+     * The fix, end to end — every bout detected inside a day must carry the day's [MaxHeartRate]
+     * (Gellish 186 for age 30), not an observed-percentile estimate.
      */
     @Test
     fun theDaysHrMaxReachesDetectionAndScoring() {
@@ -83,10 +79,11 @@ class DayBoutHrMaxAgreementTest {
             profile = UserProfile(age = age, sex = "male"),
         )
         assertTrue("the boundary bout should now be detected", res.workouts.isNotEmpty())
+        val expectedMax = MaxHeartRate.gellish(age)!!
         for (w in res.workouts) {
             assertEquals(
-                "every bout must carry the day's HRmax, not the observed estimate",
-                tanaka, w.hrmax ?: -1.0, 1e-9,
+                "every bout must carry the day's Gellish HRmax, not the observed estimate",
+                expectedMax, w.hrmax ?: -1.0, 1e-9,
             )
         }
     }

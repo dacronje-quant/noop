@@ -54,26 +54,20 @@ class EffortMethodThreadingTest {
         assertEquals(0.0, implicit ?: -1.0, 1e-9)
     }
 
-    /**
-     * The whole point: asking for Banister actually changes the day's Effort. If the parameter were
-     * dropped anywhere between analyzeDay and StrainScorer, this is the assertion that notices.
-     */
+    /** #2438 step 1 retired the Edwards/Banister split for Effort: both route through the unified curve. */
     @Test
-    fun banisterReachesTheDayScore() {
+    fun bothMethodsUseTheUnifiedEffortCurveOnDays() {
+        val edwards = score(StrainScorer.Method.EDWARDS)
         val banister = score(StrainScorer.Method.BANISTER)
+        assertNotNull(edwards)
         assertNotNull(banister)
-        assertTrue("an hour at 45% HRR should score under Banister, got $banister", banister!! > 40.0)
+        assertEquals(edwards!!, banister!!, 1e-12)
+        assertEquals(0.0, banister, 1e-9)
     }
 
-    /**
-     * And it reaches the BOUTS inside the day by the same route. A day scored on Banister whose detected
-     * workouts were still on Edwards would show a session scoring less than the day containing it — a
-     * contradiction a user would notice long before they noticed either number being individually off.
-     */
+    /** Detected bouts also use the unified Effort curve regardless of [effortMethod]. */
     @Test
-    fun banisterReachesTheWorkoutsDetectedInsideTheDay() {
-        // A bout needs motion as well as HR, so drive WorkoutDetector directly with the same window —
-        // it is the exact call analyzeDay makes internally.
+    fun bothMethodsUseTheUnifiedEffortCurveOnDetectedBouts() {
         val hr = subThresholdHour()
         val grav = (0 until 3600).map {
             com.noop.data.GravitySample(deviceId = "t", ts = it.toLong(), x = 0.9, y = 0.1, z = 0.1)
@@ -85,16 +79,10 @@ class EffortMethodThreadingTest {
             hr = hr, gravity = grav, restingHR = 60.0, maxHR = 190.0, age = 30.0,
             profile = profile(), effortMethod = StrainScorer.Method.BANISTER)
 
-        // Whatever the detector finds, it must find the SAME bouts either way — the recipe changes the
-        // score, never the segmentation.
         assertEquals("the method must not change which bouts are detected", edwards.size, banister.size)
         for (i in edwards.indices) {
             assertEquals(edwards[i].start, banister[i].start)
-            val e = edwards[i].strain
-            val b = banister[i].strain
-            if (e != null && b != null && e == 0.0) {
-                assertTrue("a floored bout should score under Banister (edwards=$e banister=$b)", b > e)
-            }
+            assertEquals(edwards[i].strain ?: -1.0, banister[i].strain ?: -2.0, 1e-12)
         }
     }
 

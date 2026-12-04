@@ -45,18 +45,20 @@ final class EffortMethodThreadingTests: XCTestCase {
         XCTAssertEqual(implicit ?? -1.0, 0.0, accuracy: 1e-9)
     }
 
-    /// The whole point: asking for Banister actually changes the day's Effort. If the parameter were
-    /// dropped anywhere between `analyzeDay` and `StrainScorer`, this is what notices.
-    func testBanisterReachesTheDayScore() {
+    /// #2438 step 1 retired the Edwards/Banister split for Effort: both method values now route through the
+    /// one WHOOP-fitted Effort curve, so an hour below the day's 50 % HRR floor scores zero either way.
+    func testBothMethodsUseTheUnifiedEffortCurveOnDays() {
+        let edwards = score(.edwards)
         let banister = score(.banister)
+        XCTAssertNotNil(edwards)
         XCTAssertNotNil(banister)
-        XCTAssertGreaterThan(banister!, 40.0, "an hour at 45% HRR should score under Banister")
+        XCTAssertEqual(banister!, edwards!, accuracy: 1e-12)
+        XCTAssertEqual(banister!, 0.0, accuracy: 1e-9)
     }
 
-    /// And it reaches the BOUTS inside the day by the same route. A day scored on Banister whose detected
-    /// workouts were still on Edwards would show a session scoring less than the day containing it — a
-    /// contradiction a user would notice long before they noticed either number being individually off.
-    func testBanisterReachesTheWorkoutsDetectedInsideTheDay() {
+    /// Detected bouts also use the one unified Effort curve regardless of `effortMethod`, and count
+    /// low-intensity work inside the bout (`.counted`).
+    func testBothMethodsUseTheUnifiedEffortCurveOnDetectedBouts() {
         let hr = subThresholdHour()
         let grav = (0 ..< 3600).map { GravitySample(ts: $0, x: 0.9, y: 0.1, z: 0.1) }
         let edwards = WorkoutDetector.detect(hr: hr, gravity: grav, restingHR: 60, maxHR: 190,
@@ -64,14 +66,10 @@ final class EffortMethodThreadingTests: XCTestCase {
         let banister = WorkoutDetector.detect(hr: hr, gravity: grav, restingHR: 60, maxHR: 190,
                                               age: 30, profile: profile(), effortMethod: .banister)
 
-        // Whatever the detector finds, it must find the SAME bouts either way — the recipe changes the
-        // score, never the segmentation.
         XCTAssertEqual(edwards.count, banister.count, "the method must not change which bouts are detected")
         for (e, b) in zip(edwards, banister) {
             XCTAssertEqual(e.start, b.start)
-            if let es = e.strain, let bs = b.strain, es == 0.0 {
-                XCTAssertGreaterThan(bs, es, "a floored bout should score under Banister")
-            }
+            XCTAssertEqual(e.strain ?? -1, b.strain ?? -2, accuracy: 1e-12)
         }
     }
 
