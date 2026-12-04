@@ -228,9 +228,9 @@ final class RawDataSessionStore: ObservableObject {
         from > 0 && from <= to && to - from <= 7 * 24 * 60 * 60 * 1_000
     }
 
-    static let setStartMarkerType = "set_start"
-    static let setEndMarkerType = "set_end"
-    static let markerTypes = ["moment", "start", "end", "issue", setStartMarkerType, setEndMarkerType]
+    nonisolated static let setStartMarkerType = "set_start"
+    nonisolated static let setEndMarkerType = "set_end"
+    nonisolated static let markerTypes = ["moment", "start", "end", "issue", setStartMarkerType, setEndMarkerType]
 
     private static func millis(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1_000).rounded())
