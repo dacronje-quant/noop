@@ -112,7 +112,12 @@ struct DataSourcesView: View {
             // Bind the broadcaster to the live HR once, and resume broadcasting if the user left it on.
             hrBroadcaster.bind(to: live)
             if broadcastHrEnabled { hrBroadcaster.start() }
+            // Ask the strap what it is actually doing, here and when the link comes up. Deliberately not on
+            // every connect: NOOP sends an unasked strap nothing, and this is the moment somebody wants the
+            // answer. A read changes no setting.
+            readSharingWhenPossible()
         }
+        .onChangeCompat(of: live.bonded) { _ in readSharingWhenPossible() }
         .onDisappear {
             // The broadcast is a foreground convenience tied to this screen's owned object — release the
             // radio when the screen goes away; toggling it back on (or revisiting) re-starts it.
@@ -947,6 +952,76 @@ struct DataSourcesView: View {
             .tint(StrandPalette.accent)
             .accessibilityLabel("Broadcast heart rate from the strap")
             .onChangeCompat(of: strapBroadcastHrEnabled) { model.ble.setBroadcastHr($0) }
+            strapStatus
+            strapStopButton
+        }
+    }
+
+    /// Ask the strap, when there is a strap to ask.
+    ///
+    /// Called on appear AND when the bond lands, because the usual way into this page is to open it while
+    /// the app is still reconnecting: the first attempt then finds nothing, and keyed on appear alone the
+    /// card would keep saying "unknown" and telling the wearer to connect a strap that connected two
+    /// seconds ago.
+    private func readSharingWhenPossible() {
+        guard live.connected, live.bonded else { return }
+        model.ble.readStrapSharingState()
+    }
+
+    /// What the STRAP says, never what the switch above says.
+    ///
+    /// The two are different facts and this is the one that matters: the flag lives on the strap and
+    /// survives a reinstall, a new phone, or an off that never reached it, so a switch reading off is no
+    /// evidence at all.
+    @ViewBuilder private var strapStatus: some View {
+        switch live.strapSharingOn {
+        case true?:
+            // #573: leaving it on keeps the strap radio advertising continuously.
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "battery.25")
+                    .foregroundStyle(StrandPalette.statusWarning)
+                    .accessibilityHidden(true)
+                Text("Your strap is sending its heart rate right now, to anything in range, even when nothing is connected to it. That drains it much faster. Turn it off when no other device needs it.")
+                    .font(StrandFont.caption)
+                    .foregroundStyle(StrandPalette.statusWarning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        case false?:
+            Text("Your strap says it is not sharing.")
+                .font(StrandFont.caption)
+                .foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        case nil:
+            Text("Connect your strap to see whether it is sharing. This is a setting on the strap itself, so it can be on even when this switch is off.")
+                .font(StrandFont.caption)
+                .foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The way back for a strap that is sharing although nothing in the app asked it to.
+    ///
+    /// Hidden only when the strap itself has said it is not sharing. While that is unknown the button
+    /// stays, because "we have not asked" is the state a stranded strap sits in and the one where a wearer
+    /// most needs something to press.
+    @ViewBuilder private var strapStopButton: some View {
+        if live.strapSharingOn != false {
+            VStack(alignment: .leading, spacing: 6) {
+                // Deliberately NOT followed by a read: the write runs its own 121 read-back and
+                // `finishBroadcastHrWrite` records the state from it. A second read here would put two
+                // requests for the same key on the wire at once, and each handler would take the first
+                // reply as the answer to its own.
+                NoopButton("Stop sharing on the strap", systemImage: "antenna.radiowaves.left.and.right.slash",
+                           kind: .secondary) {
+                    model.ble.stopStrapSharingOnStrap()
+                }
+                Text("Sends the off command again, even if the switch above already looks off. Your live heart rate in NOOP is not affected.")
+                    .font(StrandFont.caption)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
