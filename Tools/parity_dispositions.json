@@ -439,22 +439,6 @@
     },
     {
       "type": "platform_specific",
-      "kind": "add-unpaired-function",
-      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/AnalyticsEngine.swift::analyzeDay/35#1",
-      "identity_sha256": "aa32ea8154e6f45e97790e54b9e5e3ca2dc26a3dc1991e50604b34118d0c213a",
-      "platform": "swift",
-      "rationale": "Swift AnalyticsEngine.analyzeDay gained stepExclusions (arity 34->35) in lockstep with Kotlin analyzeDay/34."
-    },
-    {
-      "type": "platform_specific",
-      "kind": "add-unpaired-function",
-      "identity": "kotlin\u0000android/app/src/main/java/com/noop/analytics/AnalyticsEngine.kt::analyzeDay/34#1",
-      "identity_sha256": "b282e974d09eb5a7cda4f3b9bc682ac4bd9cb0f3ac2b603c8edd4dd1ca7f199f",
-      "platform": "kotlin",
-      "rationale": "Kotlin AnalyticsEngine.analyzeDay gained stepExclusions (arity 33->34) in lockstep with Swift analyzeDay/35."
-    },
-    {
-      "type": "platform_specific",
       "kind": "add-unpaired-constant",
       "identity": "swift\u0000Packages/StrandImport/Sources/StrandImport/HealthWriteback.swift::sleepReadLeadSeconds",
       "identity_sha256": "42b3d0967b6e559872fd400c1ecdac4237082ade95c6e56d740bd0201ea74728",
