@@ -28,6 +28,23 @@ final class RawDataSessionStore: ObservableObject {
         var events: [Event]
 
         var active: Bool { endedAtMs == nil }
+
+        var markers: [Event] {
+            events.filter { $0.kind == "marker" }.sorted { $0.atMs < $1.atMs }
+        }
+
+        var latestSetBoundary: Event? {
+            markers.last { marker in
+                guard let type = marker.markerType else { return false }
+                return type.caseInsensitiveCompare(RawDataSessionStore.setStartMarkerType) == .orderedSame
+                    || type.caseInsensitiveCompare(RawDataSessionStore.setEndMarkerType) == .orderedSame
+            }
+        }
+
+        var setInProgress: Bool {
+            guard active, let type = latestSetBoundary?.markerType else { return false }
+            return type.caseInsensitiveCompare(RawDataSessionStore.setStartMarkerType) == .orderedSame
+        }
     }
 
     @Published private(set) var sessions: [Session] = []
@@ -59,7 +76,7 @@ final class RawDataSessionStore: ObservableObject {
     @discardableResult
     func start(deviceId: String, now: Date = Date()) -> Session? {
         guard active == nil else { return nil }
-        let millis = Int64(now.timeIntervalSince1970 * 1_000)
+        let millis = Self.millis(now)
         let started = Event(atMs: millis, kind: "start")
         let session = Session(id: String(millis), deviceId: deviceId, startedAtMs: millis,
                               endedAtMs: nil, capturedStartedAtMs: millis, capturedEndedAtMs: nil,
@@ -72,13 +89,18 @@ final class RawDataSessionStore: ObservableObject {
 
     func stop(now: Date = Date()) {
         let activeId = active?.id
+        var stoppedAtMs: Int64?
         mutateActive { session in
-            let millis = Int64(now.timeIntervalSince1970 * 1_000)
-            session.endedAtMs = millis
-            session.capturedEndedAtMs = millis
-            session.events.append(Event(atMs: millis, kind: "stop"))
+            let latestMarkerAtMs = session.markers.map(\.atMs).max() ?? session.startedAtMs
+            let endMs = max(Self.millis(now), max(session.startedAtMs, latestMarkerAtMs))
+            session.endedAtMs = endMs
+            session.capturedEndedAtMs = endMs
+            session.events.append(Event(atMs: endMs, kind: "stop"))
+            stoppedAtMs = endMs
         }
-        if let activeId { ImuSessionFileStore.shared.complete(id: activeId, toMs: Int64(now.timeIntervalSince1970 * 1_000)) }
+        if let activeId, let stoppedAtMs {
+            ImuSessionFileStore.shared.complete(id: activeId, toMs: stoppedAtMs)
+        }
     }
 
     @discardableResult
@@ -121,9 +143,27 @@ final class RawDataSessionStore: ObservableObject {
         guard Self.markerTypes.contains(type) else { return nil }
         var added: Event?
         mutate(sessionId) { session in
-            let atMs = Self.clamp(Int64(at.timeIntervalSince1970 * 1_000), to: session)
+            let atMs = Self.clamp(Self.millis(at), to: session)
             let marker = Event(atMs: atMs, kind: "marker", markerId: UUID().uuidString,
                                markerType: type, text: String(text.prefix(500)))
+            session.events.append(marker)
+            added = marker
+        }
+        return added
+    }
+
+    /// Mark a set boundary inside the active capture without changing capture state.
+    @discardableResult
+    func markSetBoundary(sessionId: String, now: Date = Date()) -> Event? {
+        guard sessions.first(where: { $0.id == sessionId && $0.active }) != nil else { return nil }
+        var added: Event?
+        mutate(sessionId) { session in
+            guard session.active else { return }
+            let type = session.setInProgress ? Self.setEndMarkerType : Self.setStartMarkerType
+            let floorMs = max(session.startedAtMs, session.latestSetBoundary?.atMs ?? session.startedAtMs)
+            let atMs = max(Self.millis(now), floorMs)
+            let marker = Event(atMs: atMs, kind: "marker", markerId: UUID().uuidString,
+                               markerType: type, text: "")
             session.events.append(marker)
             added = marker
         }
@@ -134,7 +174,7 @@ final class RawDataSessionStore: ObservableObject {
         guard Self.markerTypes.contains(type) else { return }
         mutate(sessionId) { session in
             guard let index = session.events.firstIndex(where: { $0.markerId == markerId }) else { return }
-            session.events[index].atMs = Self.clamp(Int64(at.timeIntervalSince1970 * 1_000), to: session)
+            session.events[index].atMs = Self.clamp(Self.millis(at), to: session)
             session.events[index].markerType = type
             session.events[index].text = String(text.prefix(500))
         }
@@ -188,25 +228,38 @@ final class RawDataSessionStore: ObservableObject {
         from > 0 && from <= to && to - from <= 7 * 24 * 60 * 60 * 1_000
     }
 
-    static let markerTypes = ["moment", "start", "end", "issue"]
+    nonisolated static let setStartMarkerType = "set_start"
+    nonisolated static let setEndMarkerType = "set_end"
+    nonisolated static let markerTypes = ["moment", "start", "end", "issue", setStartMarkerType, setEndMarkerType]
+
+    private static func millis(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1_000).rounded())
+    }
 
     private static func clamp(_ atMs: Int64, to session: Session) -> Int64 {
-        min(max(atMs, session.startedAtMs), session.endedAtMs ?? Int64(Date().timeIntervalSince1970 * 1_000))
+        let upper = max(session.endedAtMs ?? millis(Date()), session.startedAtMs)
+        return min(max(atMs, session.startedAtMs), upper)
+    }
+
+    private static func csvField(_ value: String) -> String {
+        if value.contains(",") || value.contains("\"") || value.contains("\n") {
+            return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
+        }
+        return value
     }
 
     func exportEntries(for session: Session, sensorAvailable: Bool = false) -> [FileExport.BundleEntry] {
+        let endMs = session.endedAtMs ?? session.startedAtMs
+        let exportedMarkers = session.markers.filter { $0.atMs >= session.startedAtMs && $0.atMs <= endMs }
         var meta: [String: Any] = [
             "schema_version": 3, "capture_kind": "whoop_5mg_raw_data",
             "session_id": session.id, "device_id": session.deviceId,
-            "started_at_ms": session.startedAtMs, "ended_at_ms": session.endedAtMs ?? session.startedAtMs,
+            "started_at_ms": session.startedAtMs, "ended_at_ms": endMs,
             "comment": session.comment,
             "sensor_export_available": sensorAvailable,
             "device_family": "iOS",
             "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
-            "markers": session.events.filter {
-                $0.kind == "marker" && $0.atMs >= session.startedAtMs
-                    && $0.atMs <= (session.endedAtMs ?? session.startedAtMs)
-            }.map { marker in
+            "markers": exportedMarkers.map { marker in
                 ["id": marker.markerId ?? "", "at_ms": marker.atMs,
                  "type": marker.markerType ?? "moment", "text": marker.text ?? ""] as [String: Any]
             },
@@ -214,11 +267,8 @@ final class RawDataSessionStore: ObservableObject {
         if let value = session.capturedStartedAtMs { meta["captured_started_at_ms"] = value }
         if let value = session.capturedEndedAtMs { meta["captured_ended_at_ms"] = value }
         let metaData = (try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])) ?? Data()
-        let endMs = session.endedAtMs ?? session.startedAtMs
         let publicEvents = [Event(atMs: session.startedAtMs, kind: "start")]
-            + session.events.filter {
-                $0.kind == "marker" && $0.atMs >= session.startedAtMs && $0.atMs <= endMs
-            }.sorted { $0.atMs < $1.atMs }
+            + exportedMarkers
             + [Event(atMs: endMs, kind: "stop")]
         let eventData = publicEvents.compactMap { event -> Data? in
             var row: [String: Any] = ["at_ms": event.atMs, "kind": event.kind]
@@ -229,9 +279,22 @@ final class RawDataSessionStore: ObservableObject {
             }
             return try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
         }.reduce(into: Data()) { $0.append($1); $0.append(0x0A) }
+        var csv = "at_ms,unix_s,kind,marker_id,marker_type,text\n"
+        for event in publicEvents {
+            let fields = [
+                String(event.atMs),
+                String(event.atMs / 1_000),
+                event.kind,
+                event.markerId ?? "",
+                event.markerType ?? "",
+                event.text ?? "",
+            ]
+            csv += fields.map(Self.csvField).joined(separator: ",") + "\n"
+        }
         return [
             .init(name: "meta.json", data: metaData),
             .init(name: "events.jsonl", data: eventData),
+            .init(name: "events.csv", data: Data(csv.utf8)),
         ]
     }
 }

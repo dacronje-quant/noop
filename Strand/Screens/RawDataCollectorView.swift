@@ -13,6 +13,7 @@ struct RawDataCollectorView: View {
     @State private var confirmDeleteAll = false
     @State private var exportError: String?
     @State private var deleteError: String?
+    @State private var setMarkerFailed = false
     @State private var imuCoverage: [String: String] = [:]
     @State private var historicalFrom = Date().addingTimeInterval(-3_600)
     @State private var historicalTo = Date()
@@ -79,6 +80,9 @@ struct RawDataCollectorView: View {
         )) {
             Button("OK", role: .cancel) { deleteError = nil }
         } message: { Text(deleteError ?? "Unknown error") }
+        .alert("Couldn’t save the set marker.", isPresented: $setMarkerFailed) {
+            Button("OK", role: .cancel) { }
+        }
         .sheet(item: $markerDraft) { draft in markerSheet(draft) }
     }
 
@@ -103,7 +107,17 @@ struct RawDataCollectorView: View {
     }
 
     @ViewBuilder private var controls: some View {
-        if store.active != nil {
+        if let active = store.active {
+            let setInProgress = active.setInProgress
+            NoopButton(setInProgress ? "End set" : "Start set",
+                       systemImage: setInProgress ? "flag.checkered" : "flag.fill",
+                       kind: .primary, fullWidth: true) {
+                if store.markSetBoundary(sessionId: active.id) == nil {
+                    setMarkerFailed = true
+                }
+            }
+            NoopButton("Add marker", systemImage: "mappin.and.ellipse", kind: .secondary,
+                       fullWidth: true) { editMarker(nil, in: active) }
             NoopButton("Stop session", systemImage: "stop.fill", kind: .destructive,
                        fullWidth: true) { Task { await stop() } }
         } else {
@@ -179,8 +193,7 @@ struct RawDataCollectorView: View {
                     .textFieldStyle(.roundedBorder).lineLimit(2...4)
                 NoopButton("Add marker", systemImage: "mappin.and.ellipse", kind: .secondary,
                            fullWidth: true) { editMarker(nil, in: session) }
-                let markers = session.events.filter { $0.kind == "marker" }.sorted { $0.atMs < $1.atMs }
-                ForEach(markers) { marker in
+                ForEach(session.markers) { marker in
                     Button { editMarker(marker, in: session) } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: NoopMetrics.space1) {
@@ -236,7 +249,7 @@ struct RawDataCollectorView: View {
                             ForEach(RawDataSessionStore.markerTypes, id: \.self) { type in
                                 Text(Self.markerLabel(type)).tag(type)
                             }
-                        }.pickerStyle(.segmented)
+                        }.pickerStyle(.menu)
                     }
                     Section("Marker note") {
                         TextField("Marker note", text: binding.text, axis: .vertical).lineLimit(2...4)
@@ -265,7 +278,7 @@ struct RawDataCollectorView: View {
         let currentMs = session.endedAtMs ?? Int64(Date().timeIntervalSince1970 * 1_000)
         markerDraft = MarkerDraft(sessionId: session.id, markerId: marker?.markerId,
                                   at: Date(timeIntervalSince1970: Double(marker?.atMs ?? currentMs) / 1_000),
-                                  type: marker?.markerType ?? "moment", text: marker?.text ?? "")
+                                  type: marker?.markerType?.lowercased() ?? "moment", text: marker?.text ?? "")
     }
 
     private func saveMarker(_ draft: MarkerDraft) {
@@ -300,7 +313,7 @@ struct RawDataCollectorView: View {
             ImuSessionFileStore.shared.exportSegments(session.id, from: $0.from, to: $0.to)
         } ?? []
         let history = bounds == nil ? Data("stream,unix_s,v1,v2,v3,v4\n".utf8)
-            : await model.ble.groundTruthHistoryCSV(from: from, to: to)
+            : await model.ble.groundTruthHistoryCSV(deviceId: session.deviceId, from: from, to: to)
         let sensorAvailable = !segments.isEmpty || history.split(separator: 0x0A).count > 1
         var entries = store.exportEntries(for: session, sensorAvailable: sensorAvailable)
         entries.append(.init(name: "history-sensors.csv", data: history))
@@ -380,9 +393,11 @@ struct RawDataCollectorView: View {
     }
 
     private static func markerLabel(_ type: String?) -> LocalizedStringKey {
-        switch type {
+        switch type?.lowercased() {
         case "start": "Start"
         case "end": "End"
+        case RawDataSessionStore.setStartMarkerType: "Start set"
+        case RawDataSessionStore.setEndMarkerType: "End set"
         case "issue": "Issue"
         default: "Moment"
         }
