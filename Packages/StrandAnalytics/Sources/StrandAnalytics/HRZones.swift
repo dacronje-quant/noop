@@ -107,7 +107,7 @@ public enum HRZones {
         208.0 - 0.7 * age
     }
 
-    /// Build the 5-zone set from age (Tanaka) or a manual `maxHROverride`.
+    /// Build the 5-zone set from age (`MaxHeartRate`, Gellish) or a manual `maxHROverride`.
     ///
     /// - Parameters:
     ///   - age: age in years (used only when `maxHROverride` is nil).
@@ -115,16 +115,10 @@ public enum HRZones {
     public static func zones(age: Double,
                              maxHROverride: Double? = nil,
                              customLowerBounds: [Double]? = nil) -> HRZoneSet {
-        let maxHR: Double
-        let source: String
-        if let override = maxHROverride {
-            maxHR = override
-            source = "manual"
-        } else {
-            maxHR = tanakaMaxHR(age: age)
-            source = "tanaka"
-        }
-        return zones(maxHR: maxHR, source: source, customLowerBounds: customLowerBounds)
+        let resolved = MaxHeartRate.resolve(override: maxHROverride, age: age)
+        return zones(maxHR: Double(resolved.wholeBpm),
+                     source: resolved.source == .override ? "manual" : resolved.source.rawValue,
+                     customLowerBounds: customLowerBounds)
     }
 
     /// Build the 5-zone set directly from a known max HR, optionally replacing the conventional

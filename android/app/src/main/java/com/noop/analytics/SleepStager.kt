@@ -161,6 +161,26 @@ object SleepStager {
      *  Mirrors Swift `morningReonsetRestingHRMult`. (#531) */
     const val morningReonsetRestingHRMult: Double = 0.90
 
+    /** H9 (DX23876/noop#60), the evening twin of H7: local hour (inclusive) from which a block's centre counts as
+     *  evening, to midnight. Mirrors Swift `eveningBandStartHour`. */
+    const val eveningBandStartHour: Int = 20
+
+    /** A longer sleep beginning within this many minutes after an evening block ends makes the block suspected
+     *  pre-bed stillness. Mirrors Swift `eveningStillnessWindowMin`. (#60) */
+    const val eveningStillnessWindowMin: Int = 180
+
+    /** The strap's own verdict on an evening block, used at ANY gap to the night: at most this share of the
+     *  block's band states reads asleep. Mirrors Swift `eveningBandAwakeMaxFrac`. (#60) */
+    const val eveningBandAwakeMaxFrac: Double = 0.15
+
+    /** The same night must read asleep at least this much: a strap that reports no sleep at all that night has
+     *  not judged the evening either. Mirrors Swift `eveningNightBandAsleepFrac`. (#60) */
+    const val eveningNightBandAsleepFrac: Double = 0.5
+
+    /** Band samples a block needs, as a share of one per second, before the strap has judged it.
+     *  Mirrors Swift `eveningBandMinCoverage`. (#60) */
+    const val eveningBandMinCoverage: Double = 0.25
+
     /** The persisted v18 BAND sleep_state value that means "asleep" (Interpreter's `(sb>>4)&3`: 0 wake /
      *  1 still / 2 asleep / 3 up). The strap's OWN scored band state — an independent anchor we CONSUME to
      *  confirm a borderline morning re-onset (H7). Mirrors Swift `bandStateAsleep`. (#531 / H8 consume) */
@@ -496,6 +516,21 @@ object SleepStager {
             if (g > mx) mx = g
         }
         return mx
+    }
+
+    /** The hours a day's night can occupy, either side of its local midnight: noon before the day through noon on it.
+     *  Mirrors Swift `nightSpanSeconds`. (#2890) */
+    const val nightSpanSeconds: Long = 12L * 3_600L
+
+    /** How many gravity rows lie in the night THIS day owns (`dayStart ± 12 h`). Mirrors Swift `nightMotionRows`. (#2890) */
+    fun nightMotionRows(grav: List<GravitySample>, dayStart: Long): Int {
+        val low = dayStart - nightSpanSeconds
+        val high = dayStart + nightSpanSeconds
+        var n = 0
+        for (g in grav) {
+            if (g.ts in low..high) n += 1
+        }
+        return n
     }
 
     /**
@@ -892,11 +927,17 @@ object SleepStager {
         return periods
     }
 
-    /** Absorb runs shorter than mergeMin minutes into their neighbours. */
+    /**
+     * Absorb runs shorter than mergeMin minutes into their neighbours.
+     *
+     * A short run is never absorbed into a neighbour across a data gap longer than [maxGapMin], because
+     * [buildRuns] closed the run there for that reason. Mirrors Swift `mergePeriods`.
+     */
     internal fun mergePeriods(periods: List<Period>, mergeMinutes: Int = mergeMin): List<Period> {
         if (periods.isEmpty()) return emptyList()
         val pending = periods.toMutableList()
         val thresholdS = (mergeMinutes * 60).toLong()
+        val maxGapS = (maxGapMin * 60).toLong()
         val merged = ArrayList<Period>()
         var i = 0
         while (i < pending.size) {
@@ -910,20 +951,27 @@ object SleepStager {
 
             val hasPrev = i > 0 && merged.isNotEmpty()
             val hasNext = i + 1 < pending.size
-            val bridgesSame = hasPrev && hasNext && pending[i - 1].stage == pending[i + 1].stage
+            val prevReachable = hasPrev && current.start - merged[merged.size - 1].end <= maxGapS
+            val nextReachable = hasNext && pending[i + 1].start - current.end <= maxGapS
+            if ((hasPrev || hasNext) && !prevReachable && !nextReachable) {
+                merged.add(current)
+                i += 1
+                continue
+            }
+            val bridgesSame = prevReachable && nextReachable && pending[i - 1].stage == pending[i + 1].stage
 
             if (bridgesSame) {
                 val prev = merged.removeAt(merged.size - 1)
                 merged.add(Period(stage = prev.stage, start = prev.start, end = pending[i + 1].end))
                 i += 2
-            } else if (hasNext) {
+            } else if (nextReachable) {
                 pending[i + 1] = Period(
                     stage = pending[i + 1].stage,
                     start = current.start,
                     end = pending[i + 1].end,
                 )
                 i += 1
-            } else if (hasPrev) {
+            } else if (prevReachable) {
                 val prev = merged.removeAt(merged.size - 1)
                 merged.add(Period(stage = prev.stage, start = prev.start, end = current.end))
                 i += 1
@@ -1276,6 +1324,62 @@ object SleepStager {
         return asleep.toDouble() / inBlock.size.toDouble() >= morningReonsetBandAsleepFrac
     }
 
+    /** True when the run's centre, in local time, lies between [eveningBandStartHour] and midnight. Mirrors Swift. (#60) */
+    internal fun isEveningCenter(p: Period, tzOffsetSeconds: Long): Boolean {
+        val center = p.start + (p.end - p.start) / 2
+        val secOfDay = Math.floorMod(center + tzOffsetSeconds, secondsPerDay)
+        return (secOfDay / 3_600L).toInt() >= eveningBandStartHour
+    }
+
+    /** The start of the night that follows an evening block: the first later sleep run longer than [p] that begins
+     *  after the continuation gap but within [eveningStillnessWindowMin]. Mirrors Swift `followingNightStart`. (#60) */
+    internal fun followingNightStart(p: Period, runs: List<Period>): Long? {
+        val gap = (nightContinuationGapMin * 60).toLong()
+        val window = (eveningStillnessWindowMin * 60).toLong()
+        return runs.firstOrNull { r ->
+            r.stage == "sleep" && r.start - p.end > gap && r.start - p.end <= window && (r.end - r.start) > (p.end - p.start)
+        }?.start
+    }
+
+    /** Share of the band states inside [p] that read asleep; null when the strap reported too few to judge it.
+     *  Mirrors Swift `bandAsleepFraction`. (#60) */
+    internal fun bandAsleepFraction(p: Period, bandSleepState: List<Pair<Long, Int>>): Double? {
+        val inBlock = bandSleepState.filter { it.first in p.start..p.end }
+        if (p.end <= p.start || inBlock.size.toDouble() < (p.end - p.start).toDouble() * eveningBandMinCoverage) return null
+        val asleep = inBlock.count { it.second == bandStateAsleep }
+        return asleep.toDouble() / inBlock.size.toDouble()
+    }
+
+    /** True when the strap itself scored an evening block awake and a longer run soon after it asleep (#60).
+     *  Mirrors Swift `bandDeniesEvening`. */
+    internal fun bandDeniesEvening(p: Period, runs: List<Period>, bandSleepState: List<Pair<Long, Int>>): Boolean {
+        if (bandSleepState.isEmpty()) return false
+        val evening = bandAsleepFraction(p, bandSleepState) ?: return false
+        if (evening > eveningBandAwakeMaxFrac) return false
+        val window = (eveningStillnessWindowMin * 60).toLong()
+        return runs.any { r ->
+            r.stage == "sleep" && r.start >= p.end && r.start - p.end <= window &&
+                (r.end - r.start) > (p.end - p.start) &&
+                (bandAsleepFraction(r, bandSleepState) ?: 0.0) >= eveningNightBandAsleepFrac
+        }
+    }
+
+    /** H9 (#60): true = KEEP. Mirrors Swift `passesEveningStillnessGuard`: with a following night, the daytime guard,
+     *  then the strap's own "asleep" state or the deeper re-onset dip. */
+    internal fun passesEveningStillnessGuard(
+        p: Period,
+        restingHR: Int?,
+        baseline: Double?,
+        nightStart: Long?,
+        bandSleepState: List<Pair<Long, Int>> = emptyList(),
+    ): Boolean {
+        if (nightStart == null) return true
+        if (!passesDaytimeGuard(p, restingHR, baseline)) return false
+        if (bandStateConfirmsAsleep(p, bandSleepState)) return true
+        if (baseline == null || restingHR == null) return false
+        return restingHR.toDouble() <= baseline * morningReonsetRestingHRMult
+    }
+
     // ── Band sleep_state WAKE-veto (recover strap-disputed false wakes) ───────
     //
     // NOOP's cardiorespiratory stager is known to OVER-CALL wake: an EEG-free stager reads a still, low-HR
@@ -1426,6 +1530,59 @@ object SleepStager {
         }
         covered += curEnd - curStart
         return covered.toDouble() / dur.toDouble()
+    }
+
+    /** The off-wrist time of a run as disjoint `[start, end)` intervals, clipped to it: the union of the HR-gap
+     *  proxy spans and the WRIST_OFF→WRIST_ON intervals, merged and sorted. Mirrors Swift `offWristUnion`. */
+    internal fun offWristUnion(p: Period, hr: List<HrSample>, wristOff: List<Pair<Long, Long>>): List<Pair<Long, Long>> {
+        val spans = ArrayList(offWristHRGapSpans(p, hr))
+        for (w in wristOff) {
+            val s = maxOf(w.first, p.start); val e = minOf(w.second, p.end)
+            if (e > s) spans.add(s to e)
+        }
+        if (spans.isEmpty()) return emptyList()
+        spans.sortBy { it.first }
+        val out = ArrayList<Pair<Long, Long>>()
+        var curStart = spans[0].first; var curEnd = spans[0].second
+        for (i in 1 until spans.size) {
+            val sp = spans[i]
+            if (sp.first <= curEnd) {
+                curEnd = maxOf(curEnd, sp.second)
+            } else {
+                out.add(curStart to curEnd)
+                curStart = sp.first; curEnd = sp.second
+            }
+        }
+        out.add(curStart to curEnd)
+        return out
+    }
+
+    /** Cut the time the strap was off the wrist out of a sleep run that the fractional rule keeps (some
+     *  off-wrist time, but under [maxOffWristSleepFraction]). Mirrors Swift `trimOffWrist`. */
+    internal fun trimOffWrist(
+        runs: List<Period>,
+        hr: List<HrSample>,
+        wristOff: List<Pair<Long, Long>>,
+        passesEarlierGates: (Period) -> Boolean,
+    ): List<Period> {
+        val out = ArrayList<Period>()
+        val gapS = (offWristHRGapMin * 60).toLong()
+        for (p in runs) {
+            if (p.stage != "sleep" || !passesEarlierGates(p)) { out.add(p); continue }
+            val frac = offWristFraction(p, hr, wristOff)
+            if (frac <= 0.0 || frac >= maxOffWristSleepFraction) { out.add(p); continue }
+            val cuts = offWristUnion(p, hr, wristOff).filter {
+                it.first <= p.start || it.second >= p.end || (it.second - it.first) >= gapS
+            }
+            if (cuts.isEmpty()) { out.add(p); continue }
+            var cursor = p.start
+            for (span in cuts) {
+                if (span.first > cursor) out.add(Period(stage = p.stage, start = cursor, end = span.first))
+                cursor = maxOf(cursor, span.second)
+            }
+            if (p.end > cursor) out.add(Period(stage = p.stage, start = cursor, end = p.end))
+        }
+        return out
     }
 
     // ── detectSleep (public) ──────────────────────────────────────────────────
@@ -1668,6 +1825,12 @@ object SleepStager {
             }
         }
 
+        // Off-wrist time inside a run the fractional rule keeps is cut out of it (see [trimOffWrist]), so a
+        // session never claims the hours the strap was off the wrist.
+        runs = trimOffWrist(runs, hrS, wristOff) { p ->
+            (p.end - p.start) > minSleepS && (p.end - p.start) <= maxMainSleepSpanS &&
+                confirmSleepWithHR(p, hrS, baseline, grav = grav, sleepHRBaseline = sleepHRBaseline)
+        }
         val sessions = ArrayList<DetectedSleep>()
         // Continuous-sleep chain tracking so a real overnight sleep that runs PAST the daytime-band
         // start (a late wake, or a brief morning stir then back to sleep that leaves the tail as its
@@ -1700,10 +1863,20 @@ object SleepStager {
             lastSleepEnd = maxOf(lastSleepEnd, p.end)
             val spanMin = ((p.end - p.start) / 60).toInt()
             if ((p.end - p.start) <= minSleepS) {
-                minSleepDrops += 1
+                // A short run that directly CONTINUES an already-accepted run within nightContinuationGapMin
+                // is that night's tail, not an isolated fragment. Mirrors Swift `minSleepMinTail`.
+                val continuesAccepted = chainPrevEnd?.let { p.start - it <= continuationGapS } ?: false
+                if (!continuesAccepted) {
+                    minSleepDrops += 1
+                    traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
+                        SleepStagerTrace.Verdict.DROPPED, "minSleepMin", "spanMin=$spanMin minSleepMin=$minSleepMin"))
+                    continue
+                }
                 traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
-                    SleepStagerTrace.Verdict.DROPPED, "minSleepMin", "spanMin=$spanMin minSleepMin=$minSleepMin"))
-                continue
+                    SleepStagerTrace.Verdict.KEPT, "minSleepMinTail",
+                    "spanMin=$spanMin minSleepMin=$minSleepMin " +
+                        "gapMin=${(p.start - (chainPrevEnd ?: p.start)) / 60} " +
+                        "continuationGapMin=$nightContinuationGapMin"))
             }
             // H4 physiological in-bed span cap (#547/#531/#509 tail): a single assembled main-sleep run
             // longer than ~16 h is a bad-clock artefact (a frozen still stretch banked under a stale/wrong
@@ -1759,6 +1932,24 @@ object SleepStager {
                 traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
                     SleepStagerTrace.Verdict.DROPPED, gateName,
                     "daytime=true restingHR=${resting ?: -1} baseline=${baseline?.toInt() ?: -1} nightTail=false"))
+                continue
+            }
+            // H9 (#60): an evening block that the real night follows is held to the morning-stillness bar.
+            val nightStart = if (!isDaytime && !isNightTail && isEveningCenter(p, tzOffsetSeconds))
+                followingNightStart(p, runs) else null
+            if (nightStart != null && !passesEveningStillnessGuard(p, resting, baseline, nightStart, bandSleepState)) {
+                traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
+                    SleepStagerTrace.Verdict.DROPPED, "eveningStillness",
+                    "restingHR=${resting ?: -1} baseline=${baseline?.toInt() ?: -1} nightGapMin=${(nightStart - p.end) / 60}"))
+                continue
+            }
+            // The strap's own verdict, at any gap to the night (#60).
+            if (!isDaytime && !isNightTail && isEveningCenter(p, tzOffsetSeconds) &&
+                bandDeniesEvening(p, runs, bandSleepState)
+            ) {
+                traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
+                    SleepStagerTrace.Verdict.DROPPED, "eveningBandAwake",
+                    "spanMin=$spanMin maxAsleepFrac=$eveningBandAwakeMaxFrac"))
                 continue
             }
             val rawStages = if (useSleepStagerV2) {
@@ -2259,6 +2450,26 @@ object SleepStager {
     private const val rsaMinBreathIntervalS: Double = 2.5  // 24 bpm
     private const val rsaMaxBreathIntervalS: Double = 10.0 // 6 bpm
 
+    /** Half-width, as a fraction of the window's median breath interval, of the intervals averaged into
+     *  that window's rate ([rsaAnchoredMeanInterval]). Mirrors Swift `rsaIntervalBand`. */
+    internal const val rsaIntervalBand: Double = 0.4
+
+    /** One window's breath interval: the MEAN of the intervals within ±[rsaIntervalBand] of their median.
+     *  Mirrors Swift `rsaAnchoredMeanInterval`. From bogaczcyprien-svg/noop (d1219e3d3). */
+    internal fun rsaAnchoredMeanInterval(intervals: List<Double>): Double {
+        val med = HrvAnalyzer.median(intervals)
+        if (med <= 0.0) return med
+        var sum = 0.0
+        var count = 0
+        for (iv in intervals) {
+            if (abs(iv - med) <= rsaIntervalBand * med) {
+                sum += iv
+                count += 1
+            }
+        }
+        return if (count > 0) sum / count.toDouble() else med
+    }
+
     /**
      * THE canonical plausible sleeping-respiratory-rate band (bpm). The RSA peak-pick above can yield
      * 6–8 bpm at its noise floor, but every consumer (ReadinessEngine illness/readiness) only acts on
@@ -2437,8 +2648,8 @@ object SleepStager {
                         if (ivS in rsaMinBreathIntervalS..rsaMaxBreathIntervalS) intervals.add(ivS)
                     }
                     if (intervals.size >= 2) {
-                        val med = HrvAnalyzer.median(intervals)
-                        if (med > 0.0) perWindowRates.add(60.0 / med)
+                        val mean = rsaAnchoredMeanInterval(intervals)
+                        if (mean > 0.0) perWindowRates.add(60.0 / mean)
                     }
                 }
             }

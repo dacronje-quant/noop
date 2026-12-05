@@ -31,18 +31,13 @@ final class EffortHRmaxOverrideTests: XCTestCase {
         }
     }
 
-    /// With no override the formula applies, UNROUNDED, and that is also why this is not the existing
-    /// `hrMax`. The engine scores against `StrainScorer.tanakaHRmax`, which is not an integer for most
-    /// ages; `hrMax` rounds it to an Int, which would put the live value on a slightly different reserve
-    /// than the day it belongs to.
-    ///
-    /// Age 41 is chosen because 208 - 0.7*41 = 179.3, so the rounding actually shows. The expectation is
-    /// derived from `p.age` rather than hardcoded, since `age` is computed from the stored birth date.
+    /// With no override the Gellish formula applies as a whole bpm, matching `hrMax` so a day and its
+    /// workouts read the same number (#2438 step 0).
     @MainActor
-    func testNoOverrideIsUnroundedTanakaAndNotTheRoundedHrMax() {
+    func testNoOverrideIsGellishWholeBpmMatchingHrMax() {
         withProfile(age: 41, hrMaxOverride: 0) { p in
-            XCTAssertEqual(p.effortHRmax ?? -1, StrainScorer.tanakaHRmax(age: Double(p.age)), accuracy: 1e-9)
-            XCTAssertNotEqual(p.effortHRmax ?? -1, Double(p.hrMax))
+            XCTAssertEqual(p.effortHRmax ?? -1, MaxHeartRate.gellish(age: Double(p.age)) ?? -2, accuracy: 1e-9)
+            XCTAssertEqual(p.effortHRmax ?? -1, Double(p.hrMax), accuracy: 1e-9)
         }
     }
 

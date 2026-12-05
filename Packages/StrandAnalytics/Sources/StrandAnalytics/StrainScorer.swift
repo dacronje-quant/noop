@@ -56,6 +56,125 @@ public enum StrainScorer {
     /// Wall-clock coverage (seconds) that qualifies a sparse stream. 600 s = 10 min, matching the
     /// dense gate's ≈10 min of 600 × 1 Hz samples, so both cadences trust the number at the same age.
     public static let minSpanSeconds: Int = 600
+    /// A workout's own score asks for five minutes instead of a day's ten (DX23876/noop#80): a short walk is a
+    /// session the wearer or a provider set, so its heart rate is judged over its own length.
+    public static let minSessionSeconds: Int = 300
+    public static let minSessionReadings: Int = 10
+
+    /// Whether `hr` is enough to score: a day needs `minReadings`, or `minSparseReadings` over `minSpanSeconds`;
+    /// a workout needs `minSessionReadings` over `minSessionSeconds` (or `minSparseReadings` once spanning
+    /// `minSpanSeconds`, so stray readings across a long session cannot qualify), its last reading standing for
+    /// the mean gap.
+    public static func hasEnoughHeartRate(_ hr: [HRSample], lowIntensity: LowIntensity) -> Bool {
+        let first = hr.lazy.map(\.ts).min() ?? 0, last = hr.lazy.map(\.ts).max() ?? 0
+        let span = last - first
+        if case .counted = lowIntensity {
+            // From ten minutes on the day's reading floor holds: a handful of strays across an hour is no trace.
+            guard hr.count >= (span >= minSpanSeconds ? minSparseReadings : minSessionReadings) else { return false }
+            return Double(span) * Double(hr.count) / Double(hr.count - 1) >= Double(minSessionSeconds) - 5
+        }
+        return hr.count >= minReadings || (hr.count >= minSparseReadings && span >= minSpanSeconds)
+    }
+
+    // MARK: - Effort curve (#2438)
+    //
+    // Fit on the 15 WHOOP exports contributed to #2438 (3,760 workouts): every heart-rate reading weighs
+    // `effortWeight` of its intensity per minute, the day or workout sums them into a load, and `effortScore21`
+    // maps the load onto 0–21 with a soft cap, shown on 0–100 (`effortValue`).
+
+    /// Scale of the log curve.
+    public static let effortCurveA: Double = 5.4591
+    /// Load at which the log curve bends.
+    public static let effortCurveK: Double = 12.2245
+    /// Growth of a minute's weight per 10 % HRR.
+    public static let effortWeightBeta: Double = 0.5646
+    /// Intensity (% HRR) at which one minute weighs 1: the middle of zone 1.
+    public static let effortWeightReference: Double = 55
+    /// Below this intensity (% HRR) a minute weighs almost nothing; the step is `effortFloorWidth` wide.
+    public static let effortFloor: Double = 20
+    public static let effortFloorWidth: Double = 3
+    /// Exponent of the soft cap at 21.
+    public static let effortCapExponent: Double = 8
+    /// A day counts heart rate from this intensity (% HRR), where Edwards' zone 1 began, inside workouts and
+    /// out. A workout's own score counts below it too (`LowIntensity.counted`).
+    public static let effortOutsideWorkoutFloor: Double = 50
+
+    /// Whether heart rate below `effortOutsideWorkoutFloor` counts.
+    public enum LowIntensity: Hashable, Sendable {
+        /// Everywhere: the series is one workout.
+        case counted
+        /// A day with these workouts (`[start, end)`, unix seconds): below the floor nothing counts, inside a
+        /// workout or not, and the day never scores below any of them, each scored from its own readings as
+        /// `.counted` scores it.
+        case day(workouts: [Range<Int>])
+    }
+
+    /// Weight of one minute at intensity `x` (% HRR): e^(beta (x − 55) / 10), faded out below 20 % HRR.
+    public static func effortWeight(pctHRR x: Double) -> Double {
+        let z = max(-50, min(50, (x - effortFloor) / effortFloorWidth))
+        return exp(effortWeightBeta * (x - effortWeightReference) / 10) / (1 + exp(-z))
+    }
+
+    /// A load on WHOOP's 0–21 axis: a × ln(1 + load / k), softly capped below 21.
+    public static func effortScore21(load: Double) -> Double {
+        let b = effortCurveA * log1p(max(0, load) / effortCurveK)
+        guard b > 0 else { return 0 }
+        let p = effortCapExponent, m = max(b, 21)   // scaled by the larger term so the power cannot overflow
+        return min(21 * b / (m * pow(pow(b / m, p) + pow(21 / m, p), 1 / p)), (21.0).nextDown)
+    }
+
+    /// A load on NOOP's 0–100 Effort axis, two decimals, never 100.
+    public static func effortValue(load: Double) -> Double {
+        let value = effortScore21(load: load) / whoopMaxStrain * maxStrain
+        return min((value * 100).rounded() / 100, maxStrain - 0.01)
+    }
+
+    /// The load of a heart-rate series: each reading's `effortWeight` × its minutes. With `countsBelowFloor`
+    /// false a reading below `effortOutsideWorkoutFloor` adds nothing.
+    static func effortLoad(_ hr: [HRSample], restingHR: Double, hrReserve: Double, durations: [Double],
+                           countsBelowFloor: Bool) -> Double {
+        var load = 0.0
+        for i in hr.indices {
+            let x = pctHRR(Double(hr[i].bpm), restingHR: restingHR, hrReserve: hrReserve)
+            if x < effortOutsideWorkoutFloor && !countsBelowFloor { continue }
+            load += effortWeight(pctHRR: x) * durations[i]
+        }
+        return load
+    }
+
+    /// The load `lowIntensity` gives a series (time-ordered): a workout counts every reading; a day counts
+    /// from the floor and is lifted to its strongest workout's load, each workout's readings scored as their
+    /// own series (`sampleDurationsMinutes` over them alone, as the workout's own score reads them).
+    static func effortLoad(_ hr: [HRSample], restingHR: Double, hrReserve: Double,
+                           lowIntensity: LowIntensity) -> Double {
+        switch lowIntensity {
+        case .counted:
+            return effortLoad(hr, restingHR: restingHR, hrReserve: hrReserve,
+                              durations: sampleDurationsMinutes(hr), countsBelowFloor: true)
+        case .day(let workouts):
+            let day = effortLoad(hr, restingHR: restingHR, hrReserve: hrReserve,
+                                 durations: sampleDurationsMinutes(hr), countsBelowFloor: false)
+            let strongest = workouts.map { span -> Double in
+                let lower = firstIndex(hr, atOrAfter: span.lowerBound)
+                let upper = firstIndex(hr, atOrAfter: span.upperBound)
+                guard lower < upper else { return 0 }
+                let readings = Array(hr[lower ..< upper])
+                return effortLoad(readings, restingHR: restingHR, hrReserve: hrReserve,
+                                  durations: sampleDurationsMinutes(readings), countsBelowFloor: true)
+            }.max() ?? 0
+            return max(day, strongest)
+        }
+    }
+
+    /// The first index of time-ordered `hr` whose reading is at or after `ts` (`hr.count` when none is).
+    private static func firstIndex(_ hr: [HRSample], atOrAfter ts: Int) -> Int {
+        var low = 0, high = hr.count
+        while low < high {
+            let mid = (low + high) / 2
+            if hr[mid].ts < ts { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
     /// Top of the strain ("Effort") scale. Rescaled 21.0 → 100.0 for the
     /// Charge/Effort/Rest redesign; only the output scale changes, the curve does not.
     public static let maxStrain: Double = 100.0
@@ -458,37 +577,22 @@ public enum StrainScorer {
                               method: Method = .edwards,
                               sex: String = "male",
                               denominator: Double? = nil,
+                              lowIntensity: LowIntensity = .day(workouts: []),
                               // Optional diagnostic sink. Nil by default and the line is built ONLY when
                               // one is supplied, so a pass nobody is watching pays nothing.
-                              //
-                              // Supplying one BYPASSES the memo — see the guard below. Without that the
-                              // line would usually never appear, because the Today view has already cached
-                              // the day at live-HR tick rate before the scoring pass asks.
                               diag: ((String) -> Void)? = nil,
                               day: String = "") -> Double? {
-        // Resolve BEFORE the memo key is built, or a Banister request would be cached under Edwards'
-        // denominator and a later Edwards request could collide with it.
-        let resolvedDenominator = denominator ?? logMapDenominator(method: method, sex: sex)
-        // v7.0.2 perf (#707): TRIMP integrates over the day's HR stream; called once per day in the post-sync
-        // scoring loop AND from the Today view (which re-reads on each live-HR tick). Memoize on the HR
-        // fingerprint + every scalar that steers the score, so an identical re-request is a lookup. The
-        // result is a single `Double?`; the HR array is not retained.
+        _ = (method, sex, denominator)
         let key = StrainKey(
             hr: StreamFingerprint.of(hr, ts: { $0.ts }, quant: { Int($0.bpm) }),
-            maxHR: maxHR, restingHR: restingHR, method: method,
-            sexF: sex.lowercased().hasPrefix("f"), denom: resolvedDenominator)
-        // A diagnostic request BYPASSES the memo, and must. The Today view re-reads this on every
-        // live-HR tick with no sink, so by the time the scoring pass asks with one the answer is already
-        // cached — and a cache hit never reaches the code that emits, so the line would simply never
-        // appear. Recomputing one day per pass to be able to report it is the trade, and it is a cheap
-        // one. Kotlin has no memo here and always emits; this keeps the two behaving the same.
+            maxHR: maxHR, restingHR: restingHR, lowIntensity: lowIntensity)
         guard diag == nil else {
-            return strainUncached(hr, maxHR: maxHR, restingHR: restingHR, method: method, sex: sex,
-                                  denominator: resolvedDenominator, diag: diag, day: day)
+            return strainUncached(hr, maxHR: maxHR, restingHR: restingHR, lowIntensity: lowIntensity,
+                                  diag: diag, day: day)
         }
         return strainCache.value(key) {
-            strainUncached(hr, maxHR: maxHR, restingHR: restingHR, method: method, sex: sex,
-                           denominator: resolvedDenominator, diag: nil, day: day)
+            strainUncached(hr, maxHR: maxHR, restingHR: restingHR, lowIntensity: lowIntensity,
+                           diag: nil, day: day)
         }
     }
 
@@ -513,15 +617,13 @@ public enum StrainScorer {
     /// Changes no score. `hrmaxSource` is the branch the CALLER took, because the branch is only visible
     /// there — `strain` receives an HRmax with its provenance already discarded.
     ///
-    /// No PII: a day key and four bpm values. Byte-identical to the Kotlin twin `dayCalibrationLine`.
+    /// `formula` is the age formula (Gellish, `MaxHeartRate.gellish`); `src` is `override`, `measured`,
+    /// `gellish` or `default` (#2438 step 0). Byte-identical to the Kotlin twin `dayCalibrationLine`.
     public static func dayCalibrationLine(day: String, hrmax: Double?, hrmaxSource: String,
-                                          tanaka: Double?, observedPeak: Double?,
+                                          formula: Double?, observedPeak: Double?,
                                           restingHR: Double) -> String {
-        // The formatters live on WorkoutDetector, where `effort bout` needed them first. Sharing them
-        // rather than copying is what keeps a day line and a bout line in the same log rounding the same
-        // way; a second copy would be free to drift, and these two lines are read side by side.
         var out = "effort calib day=\(day) hrmax=\(WorkoutDetector.round0(hrmax))"
-        out += " src=\(hrmaxSource) tanaka=\(WorkoutDetector.round0(tanaka))"
+        out += " src=\(hrmaxSource) formula=\(WorkoutDetector.round0(formula))"
         out += " peak=\(WorkoutDetector.round0(observedPeak)) rhr=\(WorkoutDetector.round0(restingHR))"
         return out
     }
@@ -626,8 +728,9 @@ public enum StrainScorer {
     /// argument here orphaned both identities instead of re-forming the pair at the new arity.
     public static func scoreFunnelLine(day: String, hrSamples: Int, enough: Bool,
                                        maxHR: Double, maxHRProvided: Bool, restingHR: Double,
-                                       method: Method, trimp: Double?, strain: Double?,
+                                       method: Method = .edwards, trimp: Double?, strain: Double?,
                                        zoneMinutes: [Double]? = nil) -> String {
+        _ = method
         func r1(_ v: Double) -> String { String(format: "%.1f", v) }
         // Built by appending rather than as one `+` chain. A chain of interpolated segments is a single
         // expression, and this one blew the type-checker's budget on the first attempt — the same failure
@@ -638,10 +741,9 @@ public enum StrainScorer {
         var out = "effort score day=\(day) hr=\(hrSamples) enough=\(enough)"
         out += " hrMax=\(r1(maxHR))(\(src))"
         out += " rhr=\(r1(restingHR)) reserve=\(r1(maxHR - restingHR))"
-        // Method carries no raw value here; interpolating the case yields "edwards"/"banister", which
-        // is exactly what Kotlin's `method.name.lowercase()` produces. The two lines must match byte for
-        // byte, so this is the one spelling that keeps them equal.
-        out += " method=\(method)"
+        // One method since #2438 step 1; the field keeps its position for the parsers. `trimp=` carries
+        // the curve's load.
+        out += " method=curve2438"
         out += " trimp=\(trimpText) strain=\(strainText)"
         // Per-zone minutes, appended last so every field before this one keeps its position and the
         // existing parsers are unaffected. Absent rather than zeroed when the reserve is invalid: a
@@ -655,66 +757,36 @@ public enum StrainScorer {
         return out
     }
 
-    /// Key folds `sex` to the single bit the recipe reads (`hasPrefix("f")`) so "female"/"f"/"F" all hit.
     private struct StrainKey: Hashable {
         let hr: StreamFingerprint
-        let maxHR: Double?; let restingHR: Double; let method: Method
-        let sexF: Bool; let denom: Double
+        let maxHR: Double?; let restingHR: Double; let lowIntensity: LowIntensity
     }
     private static let strainCache = AnalyticsMemoCache<StrainKey, Double?>(capacity: 48)
 
     private static func strainUncached(_ hr: [HRSample], maxHR: Double?, restingHR: Double,
-                                       method: Method, sex: String, denominator: Double,
+                                       lowIntensity: LowIntensity,
                                        diag: ((String) -> Void)? = nil, day: String = "") -> Double? {
         let effMax = maxHR ?? Double(defaultMaxHR())
-        // Enough data to trust the score: a dense stream (≥ minReadings) OR a sparse-but-sustained
-        // one spanning ≥ minSpanSeconds with a sample floor (#482 — the 5/MG's ~30 s HR cadence).
-        let enoughData: Bool
-        if hr.count >= minReadings {
-            enoughData = true
-        } else if hr.count >= minSparseReadings {
-            let tss = hr.map { $0.ts }
-            enoughData = ((tss.max() ?? 0) - (tss.min() ?? 0)) >= minSpanSeconds
-        } else {
-            enoughData = false
-        }
+        let enoughData = hasEnoughHeartRate(hr, lowIntensity: lowIntensity)
         if !enoughData || effMax <= restingHR {
             // The refusal is the half a bare number cannot show: nil here and 0.0 on a calm day look
             // identical on the ring, and only one of them is a measurement.
             diag?(scoreFunnelLine(day: day, hrSamples: hr.count, enough: enoughData, maxHR: effMax,
-                                  maxHRProvided: maxHR != nil, restingHR: restingHR, method: method,
+                                  maxHRProvided: maxHR != nil, restingHR: restingHR,
                                   trimp: nil, strain: nil))
             return nil
         }
 
-        let durations = sampleDurationsMinutes(hr)
         let hrReserve = effMax - restingHR
 
-        let trimp: Double
-        switch method {
-        case .banister:
-            let c = banisterCoefficients(sexF: sex.lowercased().hasPrefix("f"))
-            // Excess over the sedentary baseline for the SAME span, floored at zero. Without this a desk
-            // day scores ~45 on a 0-100 axis whose bottom is supposed to be no exertion (#1624).
-            trimp = banisterTRIMP(hr, restingHR: restingHR, hrReserve: hrReserve,
-                                  durations: durations, c,
-                                  floorRatePerMinute: banisterBaselineRatePerMinute(c))
-        case .edwards:
-            trimp = edwardsTRIMP(hr, restingHR: restingHR, hrReserve: hrReserve,
-                                 durations: durations)
-        }
-        let scored = trimpToStrain(trimp, denominator: denominator)
-        // Walked only when a sink is attached. It is a second O(n) pass over the day's samples, and
-        // `analyzeRecent`'s prep is already the expensive half of a scoring run, so a normal pass must
-        // not pay for a diagnostic nobody is reading. `hrReserve` is safe here: the refusal path above
-        // already returned for `effMax <= restingHR`.
-        // Emitted under BOTH methods on purpose. The zones describe what the day WAS, not how it was
-        // scored, and #2438 fits an Edwards-shaped model regardless of the recipe in force.
+        let load = effortLoad(hr, restingHR: restingHR, hrReserve: hrReserve, lowIntensity: lowIntensity)
+        let scored = effortValue(load: load)
+        // The zones describe what the day WAS, not how it was scored: #2438 fits on zone minutes.
         let zones: [Double]? = diag == nil ? nil
-            : zoneMinutes(hr, restingHR: restingHR, hrReserve: hrReserve, durations: durations)
+            : zoneMinutes(hr, restingHR: restingHR, hrReserve: hrReserve, durations: sampleDurationsMinutes(hr))
         diag?(scoreFunnelLine(day: day, hrSamples: hr.count, enough: enoughData, maxHR: effMax,
-                              maxHRProvided: maxHR != nil, restingHR: restingHR, method: method,
-                              trimp: trimp, strain: scored, zoneMinutes: zones))
+                              maxHRProvided: maxHR != nil, restingHR: restingHR,
+                              trimp: load, strain: scored, zoneMinutes: zones))
         return scored
     }
 }

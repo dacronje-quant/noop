@@ -68,6 +68,19 @@ struct Night {
     /// Total time in bed in minutes (from reconstructed stages).
     var timeInBed: Double { stages.total }
 
+    /// This night's efficiency in percent, or nil when it has none: the ONE place the Sleep screens
+    /// resolve the figure, so the stage breakdown, the hero line and the Night-detail tile cannot state
+    /// different numbers for the same night (#2930). The stage minutes already carry the wake gap between
+    /// bridged fragments (`mergeDay`), so this equals what the day row stores.
+    var efficiencyPct: Double? {
+        if let stored = session.efficiency {
+            return stored <= 1.0 ? stored * 100 : stored
+        }
+        let bed = timeInBed
+        guard bed > 0 else { return nil }
+        return Swift.min(100, stages.asleep / bed * 100)
+    }
+
     /// The wall-clock start of the night (for the Hypnogram's clock labels).
     var onsetDate: Date { Date(timeIntervalSince1970: TimeInterval(session.effectiveStartTs)) }
 
@@ -321,6 +334,12 @@ extension SleepModel {
                                       start: TimeInterval(gapStart - onset),
                                       end: TimeInterval(gapEnd - onset)))
         }
+        // The wake gap between two bridged fragments is time in bed, AWAKE: it is in no fragment's span, so
+        // the stage sums above miss it. The daily rollup already folds it into its in-bed denominator through
+        // `interFragmentAwakeSeconds`; this night reads the SAME function over the SAME fragments, so the
+        // efficiency the Sleep tab states equals the one the day row stores (#2930).
+        stages.awake += SleepStageTotals.interFragmentAwakeSeconds(
+            orderedFrags.map { (start: $0.effectiveStartTs, end: $0.endTs) }) / 60.0
         guard stages.asleep > 0 else { return nil }
         let eff = stages.total > 0 ? stages.asleep / stages.total : nil
         let synth = CachedSleepSession(startTs: onset, endTs: wake, efficiency: eff,

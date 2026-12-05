@@ -220,12 +220,12 @@ class SleepStagerV2Test {
         assertEquals(v1.start, v2.start)
         assertEquals(v1.end, v2.end)
         // The hypnogram is V2's: it matches a direct V2 stageSession over the accepted span, and (proof the
-        // flag actually flipped the engine) it expresses both deep and REM.
+        // flag actually flipped the engine) it expresses REM. This uniform synthetic night staged its only
+        // deep right at onset, which the deep-latency guard now holds back; the golden below pins deep.
         val v2Direct = SleepStagerV2.stageSession(
             start = v2.start, end = v2.end, grav = grav, hr = hr, rr = rr, resp = emptyList())
         assertEquals("flag ON must produce the V2 hypnogram", v2Direct, v2.stages)
         val v2Stages = v2.stages.map { it.stage }.toSet()
-        assertTrue("V2 night should express deep", "deep" in v2Stages)
         assertTrue("V2 night should express REM", "rem" in v2Stages)
     }
 
@@ -273,8 +273,10 @@ class SleepStagerV2Test {
             rr.add(RrInterval(dev, ts, rrMs = (60_000 / bpm) + rsaWave(ph, i)))
         }
         val segs = SleepStagerV2.stageSession(start, start + dur, grav, hr, rr, emptyList())
+        // The deep-latency guard holds the first 7.5 min to light; every later boundary is unchanged.
         val golden = listOf(
-            Triple(0L, 5070L, "deep"),
+            Triple(0L, 450L, "light"),
+            Triple(450L, 5070L, "deep"),
             Triple(5070L, 5310L, "light"),
             Triple(5310L, 5550L, "rem"),
             Triple(5550L, 10740L, "light"),

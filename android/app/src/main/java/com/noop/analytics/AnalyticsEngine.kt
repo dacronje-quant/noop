@@ -460,6 +460,12 @@ object AnalyticsEngine {
         // Threaded rather than read from a global so this stays a pure function, and defaulted so every
         // existing caller and test is byte-identical.
         effortMethod: StrainScorer.Method = StrainScorer.Method.EDWARDS,
+        // The day's maximum heart rate already resolved, with its source; wins over [maxHROverride].
+        maxHR: MaxHeartRate.Resolved? = null,
+        // The day's recorded and imported workouts (`[start, end)` half-open, unix seconds).
+        workoutSpans: List<Pair<Long, Long>> = emptyList(),
+        // Detected bouts the wearer dismissed (`[start, end)`).
+        dismissedBouts: List<Pair<Long, Long>> = emptyList(),
     ): DayResult {
 
         // Precompute the day's UTC bounds ONCE (#996). isoDay is a FIXED-UTC formatter, so
@@ -863,85 +869,52 @@ object AnalyticsEngine {
             )
         }
 
-        // ── Strain ("Effort") — cardiovascular load over the full CALENDAR day ──
-        // Integrate dayHr ([localMidnight, +24h), clamped to now for today) when supplied so Effort
-        // covers the WHOLE day — an afternoon/evening workout lands in today's Effort same-day instead
-        // of being cut off at the night window's ≈ noon bound, and the prior evening's HR no longer
-        // bleeds in. Falls back to the night hr for pure-function callers/tests.
-        val effMaxHR: Double? = maxHROverride
-            ?: if (profile.age > 0) StrainScorer.tanakaHRmax(profile.age) else null
+        // ── Max HR & Workouts ──────────────────────────────────────────────────
+        val resolvedMaxHR = maxHR ?: MaxHeartRate.resolve(override = maxHROverride, age = profile.age)
+        val effMaxHR: Double? = resolvedMaxHR.bpm
         val restForStrain = restingHRDaily?.toDouble() ?: StrainScorer.defaultRestingHR
+
+        var detectionFunnel: WorkoutDetector.DetectionFunnel? = null
+        val workouts = WorkoutDetector.detect(
+            hr = dayHr ?: hr,
+            gravity = dayGravity ?: gravity,
+            restingHR = restingHRDaily?.toDouble(),
+            maxHR = effMaxHR,
+            age = if (profile.age > 0) profile.age else null,
+            profile = profile,
+            effortMethod = effortMethod,
+            funnel = { detectionFunnel = it },
+        )
+
+        // ── Strain ("Effort") — cardiovascular load over the full CALENDAR day ──
+        // Scored after the workouts are known: the day counts no light time below 50 % HRR and never
+        // sits below the strongest of its workouts (#2438).
+        val effortSpans = effortSpans(workouts = workoutSpans, detected = workouts, dismissed = dismissedBouts)
         val strain = StrainScorer.strain(
             hr = dayHr ?: hr,
             maxHR = effMaxHR,
             restingHR = restForStrain,
             method = effortMethod,
             sex = profile.sex,
-            // The Effort ring's own funnel. Null sink = no line built, so a caller that does not want
-            // diagnostics pays nothing; IntelligenceEngine passes its per-day recorder, the same one the
-            // `workout detect` and `sleep-detect` lines beside it already use.
+            lowIntensity = StrainScorer.LowIntensity.Day(effortSpans),
             diag = strainDiag,
             day = day,
         )
-        // #2438 step 0 asks two things of a contributed log: whether the day was scored against the
-        // user's own setting or against the age formula, and how far the day's own heart rate ran above
-        // that. The `effort score` line above answers neither — it collapses override and Tanaka into one
-        // word, and never reports what the day reached. The branch is only visible HERE, because [strain]
-        // is handed an HRmax with its provenance already gone. Built only when a sink is attached, and it
-        // changes no score.
         strainDiag?.let { sink ->
             val hrForPeak = dayHr ?: hr
             sink(
                 StrainScorer.dayCalibrationLine(
                     day = day,
-                    // The value the day was actually scored against, which for an age-less profile is
-                    // the one [StrainScorer.strain] substitutes internally rather than null. Reporting
-                    // null there would put this line in direct contradiction with the `effort score`
-                    // line above it, which prints that substituted number, about the same day.
                     hrmax = effMaxHR ?: StrainScorer.defaultMaxHR().toDouble(),
-                    hrmaxSource = if (maxHROverride != null) "override"
-                    else if (profile.age > 0) "tanaka" else "default",
-                    tanaka = if (profile.age > 0) StrainScorer.tanakaHRmax(profile.age) else null,
+                    hrmaxSource = resolvedMaxHR.source.rawValue,
+                    formula = MaxHeartRate.gellish(profile.age),
                     observedPeak = hrForPeak.maxOfOrNull { it.bpm }?.toDouble(),
                     restingHR = restForStrain,
                 ) +
-                    // The raw peak is usually one isolated sample on a ring; this is the value held (#2438).
                     StrainScorer.sustainedPeakField(StrainScorer.sustainedPeak(hrForPeak)) +
                     StrainScorer.sustainedPeakSpanField(StrainScorer.sustainedPeakSpan(hrForPeak)),
             )
         }
-
-        // ── Workouts ──────────────────────────────────────────────────────────
-        // Detect over the full CALENDAR day (dayHr/dayGravity) when supplied so a current-day
-        // afternoon/evening workout is caught on its own day rather than lagging until a later pass
-        // re-reads it through the next night window (which ends at ≈ noon). Falls back to the night
-        // window for pure-function callers/tests.
-        var detectionFunnel: WorkoutDetector.DetectionFunnel? = null
-        val workouts = WorkoutDetector.detect(
-            hr = dayHr ?: hr,
-            gravity = dayGravity ?: gravity,
-            restingHR = restingHRDaily?.toDouble(),
-            // #1545: the DAY's effective HRmax, not just the override. Passing maxHROverride meant an
-            // install with no override left the detector to fall back to StrainScorer.estimateHRmax,
-            // which returns max(observed p99.5, Tanaka) -- so every bout was measured against a HRmax at
-            // least as high as, and usually higher than, the one its own day used. A higher HRmax is a
-            // bigger reserve and therefore a SMALLER %HRR, so bouts were held to a stricter yardstick
-            // than the day containing them: for age 30 / RHR 60 with an observed 195, a 125 bpm minute is
-            // zone 1 for the day and zone 0 for the bout. Same day-disagrees-with-its-own-workouts
-            // failure #1562 fixed for the TRIMP method.
-            //
-            // This also feeds the z2+ qualification gate below, so it changes which bouts are DETECTED,
-            // not only how they score -- in the direction of no longer dropping a workout by a standard
-            // its own day never applied. Still null for an age-less profile.
-            maxHR = effMaxHR,
-            age = if (profile.age > 0) profile.age else null,
-            profile = profile,
-            // #1545: the bouts inside a day MUST be scored by the same recipe as the day itself. A day
-            // on Banister whose workouts were still on Edwards would show a session scoring less than
-            // the day it sits inside, which is a worse inconsistency than either method.
-            effortMethod = effortMethod,
-            funnel = { detectionFunnel = it },
-        )
 
         // ── Steps (APPROXIMATE) ───────────────────────────────────────────────
         // step_motion_counter@57 is a CUMULATIVE u16 running counter (it climbs while you move, holds
@@ -1099,6 +1072,22 @@ object AnalyticsEngine {
             detectionFunnel = detectionFunnel,
             mainNightBlocks = mainGroup.map { SleepStageTotals.NightBlock(it.start, it.end) },
         )
+    }
+
+    /** The workouts a day's Effort never falls below (#2438, [StrainScorer.LowIntensity.Day]): the recorded and
+     *  imported workouts, and the detected bouts except one the wearer dismissed (half-open overlap).
+     *  Mirrors Swift `effortSpans`. */
+    fun effortSpans(
+        workouts: List<Pair<Long, Long>>,
+        detected: List<ExerciseSession>,
+        dismissed: List<Pair<Long, Long>>,
+    ): List<Pair<Long, Long>> {
+        val kept = detected.mapNotNull { b ->
+            if (b.end <= b.start) return@mapNotNull null
+            val isDismissed = dismissed.any { (dStart, dEnd) -> dStart < b.end && b.start < dEnd }
+            if (isDismissed) null else (b.start to b.end)
+        }
+        return workouts + kept
     }
 
     /**

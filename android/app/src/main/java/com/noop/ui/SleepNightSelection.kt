@@ -112,10 +112,12 @@ internal fun selectNight(
     // nightOnsetTs / synth.startTs), closed by the group's latest wake. `session` stays the edit anchor only.
     val heroOnsetTs = heroGroup.firstOrNull()?.effectiveStartTs ?: session.effectiveStartTs
     val heroWakeTs = heroGroup.maxOfOrNull { it.endTs } ?: session.endTs
-    // #561: whole-group time-in-bed (minutes) — fragment windows summed, gaps excluded — so the hero
-    // subtitle matches the multi-fragment stage total it is shown with. Single-block days stay null.
+    // #561 / #2930: whole-group time-in-bed (minutes) — fragment windows plus the inter-fragment wake gaps
+    // (`interFragmentAwakeSeconds`), matching AnalyticsEngine and iOS `mergeDay`. Single-block days stay null.
     val groupInBedMin = if (heroGroup.size > 1) {
-        heroGroup.sumOf { (it.endTs - it.effectiveStartTs).coerceAtLeast(0L) } / 60.0
+        val fragSec = heroGroup.sumOf { (it.endTs - it.effectiveStartTs).coerceAtLeast(0L) }
+        val gapSec = SleepStageTotals.interFragmentAwakeSeconds(heroGroup.map { it.effectiveStartTs to it.endTs })
+        (fragSec.toDouble() + gapSec) / 60.0
     } else null
     return HeroNight(session, dayKey, segments, clockLabelFor(heroOnsetTs, heroWakeTs, is24h), napBlocks, groupStages,
         groupSegments, groupMotion, groupInBedMin, heroOnsetTs, heroWakeTs, heroGroup)
@@ -278,9 +280,9 @@ internal fun isPreOnsetAwakeStub(frag: SleepSession, refAsleepMin: Double = 0.0)
         asleepMin < PRE_ONSET_STUB_MINOR_ASLEEP_FLOOR_MIN
 }
 
-/** SUM the per-stage minutes across a bridged main-night group, so the hero's stage breakdown reflects the
- *  WHOLE night (#561) instead of one fragment (#555). The inter-fragment wake gap belongs to no fragment,
- *  so it is excluded exactly as AnalyticsEngine excludes it. Null if no fragment has parseable stages. */
+/** SUM the per-stage minutes across a bridged main-night group, PLUS the wake gaps between fragments
+ *  ([SleepStageTotals.interFragmentAwakeSeconds]), so the hero's stage breakdown and efficiency agree
+ *  with AnalyticsEngine and iOS `mergeDay` (#2930). Null if no fragment has parseable stages. */
 private fun sumGroupStages(group: List<SleepSession>): StageMins? {
     var aw = 0.0; var li = 0.0; var dp = 0.0; var rm = 0.0; var any = false
     for (frag in group) {
@@ -288,7 +290,9 @@ private fun sumGroupStages(group: List<SleepSession>): StageMins? {
         val s = parseSessionStages(SleepStageTotals.clampStagesToOnset(frag.stagesJSON, frag.effectiveStartTs)) ?: continue
         aw += s.awake; li += s.light; dp += s.deep; rm += s.rem; any = true
     }
-    return if (any) StageMins(aw, li, dp, rm) else null
+    if (!any) return null
+    aw += SleepStageTotals.interFragmentAwakeSeconds(group.map { it.effectiveStartTs to it.endTs }) / 60.0
+    return StageMins(aw, li, dp, rm)
 }
 
 /** The device's current UTC offset (seconds east), evaluated per pick, fed to the selector's `offsetSec`

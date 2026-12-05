@@ -344,11 +344,25 @@ class ProfileStore(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_STEPS_HAS_MOTION, false)
         set(v) = prefs.edit().putBoolean(KEY_STEPS_HAS_MOTION, v).apply()
 
-    /** The auto (Tanaka) HR-max for the current age. */
-    val hrMaxAuto: Int get() = Zones.hrMaxTanaka(age)
+    /** The auto (measured workout level or Gellish) HR-max for the current age. */
+    val hrMaxAuto: Int
+        get() = com.noop.analytics.MaxHeartRate.resolve(
+            overrideBpm = 0,
+            age = age.toDouble(),
+            measured = com.noop.analytics.MaxHeartRate.Level.fromStored(
+                prefs.getString(com.noop.analytics.MaxHeartRate.measuredLevelKey, null),
+            )?.bpm,
+        ).wholeBpm
 
-    /** Effective HR-max: the manual override if set, else the Tanaka estimate. */
-    val hrMax: Int get() = if (hrMaxOverride > 0) hrMaxOverride else hrMaxAuto
+    /** Effective HR-max: manual override if set, else measured workout level, else Gellish. */
+    val hrMax: Int
+        get() = com.noop.analytics.MaxHeartRate.resolve(
+            overrideBpm = hrMaxOverride,
+            age = age.toDouble(),
+            measured = com.noop.analytics.MaxHeartRate.Level.fromStored(
+                prefs.getString(com.noop.analytics.MaxHeartRate.measuredLevelKey, null),
+            )?.bpm,
+        ).wholeBpm
 
     /**
      * Five personalized inclusive zone starts in BPM, or null for the conventional %HRmax zones.

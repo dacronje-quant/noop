@@ -51,9 +51,8 @@ final class DayBoutHrMaxAgreementTests: XCTestCase {
 
     /// The fix, end to end — and it is a DETECTION change, not only a scoring one.
     ///
-    /// A 138 bpm bout is 61.4% HRR against the day's Tanaka 187 (zone 2) but 57.8% against an observed
-    /// 195 (zone 1). The detector's z2+ qualification gate needs half the bout in zone 2 or above, so
-    /// before the fix this workout was DROPPED — by a standard its own day never applied.
+    /// Every bout detected inside a day must carry the day's `MaxHeartRate` (Gellish 186 for age 30), not an
+    /// observed-percentile estimate.
     func testTheDaysHrMaxReachesDetectionAndScoring() {
         let res = AnalyticsEngine.analyzeDay(
             day: "2026-08-23", hr: dayWithAHardPeakAndABoundaryBout(),
@@ -61,9 +60,10 @@ final class DayBoutHrMaxAgreementTests: XCTestCase {
             dayGravity: movingAllDay(), profile: UserProfile(age: age, sex: "male"))
 
         XCTAssertFalse(res.workouts.isEmpty, "the boundary bout should now be detected")
+        let expectedMax = MaxHeartRate.gellish(age: age)!
         for w in res.workouts {
-            XCTAssertEqual(w.hrmax ?? -1, tanaka, accuracy: 1e-9,
-                           "every bout must carry the day's HRmax, not the observed estimate")
+            XCTAssertEqual(w.hrmax ?? -1, expectedMax, accuracy: 1e-9,
+                           "every bout must carry the day's Gellish HRmax, not the observed estimate")
         }
     }
 
