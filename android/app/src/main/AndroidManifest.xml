@@ -111,12 +111,13 @@
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE_VARIABILITY" />
     <uses-permission android:name="android.permission.health.WRITE_OXYGEN_SATURATION" />
     <uses-permission android:name="android.permission.health.WRITE_RESPIRATORY_RATE" />
-    <!-- HR samples and sleep writeback (#528, opt-in, default OFF). Steps + active-calories are
-         deliberately NOT written back (they'd double-count the phone/watch's authoritative totals — see
-         HealthConnectWriter.kt; iOS #249 aligns), so their WRITE permissions are intentionally NOT
-         declared here — the writer's WRITE_RECORDS set never requests them (#659). -->
+    <!-- HR samples and sleep writeback (#528, opt-in, default OFF). Active calories are deliberately NOT
+         written back (HealthConnectWriter.kt). Steps have a switch of their own that starts off; their
+         permission is asked for only when it is switched on, and MUST be declared or Health Connect drops
+         that request. -->
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
     <uses-permission android:name="android.permission.health.WRITE_SLEEP" />
+    <uses-permission android:name="android.permission.health.WRITE_STEPS" />
     <!-- Exercise-session + distance writeback (GPS workouts, opt-in). MUST be declared or Health
          Connect silently drops the runtime request and live workouts never write back (#412). -->
     <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />

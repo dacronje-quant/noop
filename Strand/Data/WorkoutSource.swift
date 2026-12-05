@@ -223,7 +223,7 @@ enum WorkoutSource: Equatable {
     /// #975: a DETECTED bout that shadows a real logged session is dropped FIRST so the transient
     /// live+detected duplicate never shows and can't pollute the Effort/HR read-out.
     static func dedupCrossSource(_ rows: [WorkoutRow]) -> [WorkoutRow] {
-        collapseCrossSource(dropDetectedShadows(rows))
+        collapseCrossSport(collapseCrossSource(dropDetectedShadows(rows)))
     }
 
     /// The shared cross-source collapse walk behind `dedupCrossSource` and `dedupCrossSourceTrace`. Byte-
@@ -259,6 +259,79 @@ enum WorkoutSource: Equatable {
                 bySport[key, default: []].append(kept.count)
                 kept.append(row)
             }
+        }
+        return kept
+    }
+
+    // MARK: - One session under two sport names (#2929)
+
+    /// How far two starts may sit apart and still be the same session logged twice. Tight on purpose: an
+    /// app that copies a session back into Apple Health keeps its clock, so the drift is seconds, while two
+    /// genuinely different activities around the same time (a ride, then strength) start minutes apart.
+    static let crossSportStartToleranceS = 60
+
+    /// Which side of the cross-sport pair a source sits on. Only a phone-health row paired with one of
+    /// NOOP's own can be the same session under two names: a second importer (a lifting export or an
+    /// activity file) legitimately holds its OWN session, which may genuinely run beside another sport.
+    /// Android mirrors this table in `WorkoutEditing.crossSportSide`. (Refs #2929)
+    enum CrossSportSide: Sendable, Hashable { case phoneHealth, noopOwn, otherImport }
+
+    static func crossSportSide(_ source: String) -> CrossSportSide {
+        switch classify(source) {
+        case .apple:                       return .phoneHealth
+        case .whoop, .detected, .manual:   return .noopOwn
+        case .lifting, .activityFile:      return .otherImport
+        }
+    }
+
+    /// True when an Apple Health row and one of NOOP's OWN rows are the SAME session under two different
+    /// sport names. (Refs #2929)
+    static func crossSportSameSession(_ a: WorkoutRow, _ b: WorkoutRow) -> Bool {
+        guard sportKey(a.sport) != sportKey(b.sport) else { return false }
+        let sides = Set([crossSportSide(a.source), crossSportSide(b.source)])
+        guard sides == [.phoneHealth, .noopOwn] else { return false }
+        guard abs(a.startTs - b.startTs) <= crossSportStartToleranceS else { return false }
+        return overlapsInTime(a, b)
+    }
+
+    /// Of a `crossSportSameSession` pair, the row to KEEP: NOOP's own.
+    static func preferredCrossSport(_ a: WorkoutRow, _ b: WorkoutRow) -> WorkoutRow {
+        crossSportSide(a.source) == .phoneHealth ? b : a
+    }
+
+    /// Collapse `crossSportSameSession` pairs, after the same-sport collapse has run.
+    /// Walks rows in input order and compares each only with kept rows whose start bucket can sit within
+    /// `crossSportStartToleranceS`, preserving first-match semantics while staying near-linear.
+    private static func collapseCrossSport(
+        _ input: [WorkoutRow],
+        onMerge: ((_ winner: WorkoutRow, _ loser: WorkoutRow) -> Void)? = nil
+    ) -> [WorkoutRow] {
+        guard input.count > 1 else { return input }
+        func bucket(_ ts: Int) -> Int { ts / crossSportStartToleranceS }
+        var kept: [WorkoutRow] = []
+        kept.reserveCapacity(input.count)
+        var slotsByBucket: [Int: [Int]] = [:]
+        for row in input {
+            let home = bucket(row.startTs)
+            var candidates: [Int] = []
+            for neighbour in (home - 1)...(home + 1) {
+                if let slots = slotsByBucket[neighbour] { candidates.append(contentsOf: slots) }
+            }
+            candidates.sort()
+            guard let hit = candidates.first(where: { crossSportSameSession(kept[$0], row) }) else {
+                slotsByBucket[home, default: []].append(kept.count)
+                kept.append(row)
+                continue
+            }
+            let existing = kept[hit]
+            let winner = preferredCrossSport(existing, row)
+            onMerge?(winner, winner == existing ? row : existing)
+            let was = bucket(existing.startTs), now = bucket(winner.startTs)
+            if was != now {
+                slotsByBucket[was]?.removeAll { $0 == hit }
+                slotsByBucket[now, default: []].append(hit)
+            }
+            kept[hit] = winner
         }
         return kept
     }
@@ -303,12 +376,14 @@ enum WorkoutSource: Equatable {
         // Same bucketed collapse as the plain path, so the kept list can never diverge from what the screen
         // shows; the callback records one dedup line per collapsed pair. traceSportKey reads the winner's
         // sport — same sportKey as the loser (they matched), so the emitted token is stable either way.
-        let kept = collapseCrossSource(input) { winner, loser in
+        let recordMerge: (_ winner: WorkoutRow, _ loser: WorkoutRow) -> Void = { winner, loser in
             lines.append(WorkoutsTrace.dedupLine(
                 sportKey: traceSportKey(winner.sport),   // PRIVACY: catalogue key or "custom", never free text
                 keptSource: sourceLabel(winner), droppedSource: sourceLabel(loser),
                 keptRichness: richness(winner), droppedRichness: richness(loser)))
         }
+        let sameSport = collapseCrossSource(input, onMerge: recordMerge)
+        let kept = collapseCrossSport(sameSport, onMerge: recordMerge)
         return (kept, lines)
     }
 

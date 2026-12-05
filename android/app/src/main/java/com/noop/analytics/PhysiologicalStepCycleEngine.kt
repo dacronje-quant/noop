@@ -291,6 +291,15 @@ internal object PhysiologicalStepCycleEngine {
                 .filter { it.key >= firstDay && it.key <= lastDay }
                 .map { it.key to it.value }
                 .toList()
+            val noFootfall = cycleWorkouts.asSequence()
+                .filter { it.endTs > it.startTs && WorkoutSport.isNoFootfall(it.sport) }
+                .map { it.startTs to it.endTs }
+                .filter { it.first < window.endExclusive && window.onset < it.second }
+                .sortedBy { it.first }
+                .toList()
+            val noFootfallSuffix = if (noFootfall.isEmpty()) "" else {
+                "|noFootfall=" + noFootfall.joinToString(",") { "${it.first}-${it.second}" }
+            }
             val key = DayCycleIntelligenceIntegration.cacheKey(
                 owner = ownerIdentity,
                 sleepId = window.sleepId,
@@ -299,7 +308,7 @@ internal object PhysiologicalStepCycleEngine {
                 stepRevision = stepRevision,
                 sleepContextSignature = contextSignature,
                 contributingDayKeys = witnesses,
-            )
+            ) + noFootfallSuffix
             var cached = cache[window.sleepId]
             if (DayCycleIntelligenceIntegration.shouldRecount(cached?.key, key)) {
                 var pages = 0
@@ -310,7 +319,7 @@ internal object PhysiologicalStepCycleEngine {
                     val hasClasses = repo.hasStepActivityClasses(
                         segment.owner, segment.onset, segment.endExclusive,
                     )
-                    val accumulator = SleepAwareStepCounter.Accumulator(allDetectedSleep, hasClasses)
+                    val accumulator = SleepAwareStepCounter.Accumulator(allDetectedSleep, hasClasses, noFootfall)
                     var segmentSamples = 0
                     if (PhysiologicalSteps.shouldReadCounterPredecessor(segmentIndex)) {
                         repo.stepSampleBefore(segment.owner, segment.onset)?.let {

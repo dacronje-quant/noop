@@ -2898,4 +2898,13 @@
     <string name="raw_diag_ecg_probe_running">A capture may still be running on this strap. The verdict goes to the strap log.</string>
     <string name="today_customize_live_session_availability">Appears today when Live Sessions is enabled in Settings or a session is active.</string>
     <string name="l10n_app_changelog_today_your_way_heart_rate_any_5e1308b3">Today your way, heart rate any app can read, and Italian</string>
+    <string name="health_connect_type_sleep">Sleep</string>
+    <string name="health_connect_type_heart_rate">Heart rate</string>
+    <string name="health_connect_type_workouts">Workouts</string>
+    <string name="health_connect_type_weight">Weight</string>
+    <string name="health_connect_type_steps">Steps</string>
+    <string name="health_connect_write_vitals">Night values</string>
+    <string name="health_connect_write_vitals_detail">Resting heart rate, heart rate variability, blood oxygen and breathing rate</string>
+    <string name="health_connect_write_steps_note">The strap only estimates steps from how your wrist moves, and the number is usually well off. WHOOP 5.0 and MG count them. A WHOOP 4.0 has no step counter, so nothing is written. We do not recommend this, least of all when your phone or watch already counts your steps.</string>
+    <string name="health_connect_write_stays">Switching something off stops new entries. What is already in Health Connect stays there.</string>
 </resources>

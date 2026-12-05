@@ -16,12 +16,31 @@ public enum SleepAwareStepCounter {
         public let rejectedIsolatedSleepTicks: Int
         public let rejectedActivityClassTicks: Int
         public let rejectedImplausibleTicks: Int
+        /// Ticks inside a session without footfalls (a swim, a ride), which the counter takes for steps.
+        public let rejectedNoFootfallTicks: Int
         public let gravitySamplesAvailable: Int
         public let auxSamplesAvailable: Int
 
+        public init(totalTicks: Int, acceptedOutsideSleepTicks: Int, acceptedAwakeGapTicks: Int,
+                    acceptedSleepBoutTicks: Int, rejectedIsolatedSleepTicks: Int,
+                    rejectedActivityClassTicks: Int, rejectedImplausibleTicks: Int,
+                    rejectedNoFootfallTicks: Int = 0,
+                    gravitySamplesAvailable: Int, auxSamplesAvailable: Int) {
+            self.totalTicks = totalTicks
+            self.acceptedOutsideSleepTicks = acceptedOutsideSleepTicks
+            self.acceptedAwakeGapTicks = acceptedAwakeGapTicks
+            self.acceptedSleepBoutTicks = acceptedSleepBoutTicks
+            self.rejectedIsolatedSleepTicks = rejectedIsolatedSleepTicks
+            self.rejectedActivityClassTicks = rejectedActivityClassTicks
+            self.rejectedImplausibleTicks = rejectedImplausibleTicks
+            self.rejectedNoFootfallTicks = rejectedNoFootfallTicks
+            self.gravitySamplesAvailable = gravitySamplesAvailable
+            self.auxSamplesAvailable = auxSamplesAvailable
+        }
+
         public static let empty = Count(totalTicks: 0, acceptedOutsideSleepTicks: 0,
             acceptedAwakeGapTicks: 0, acceptedSleepBoutTicks: 0, rejectedIsolatedSleepTicks: 0,
-            rejectedActivityClassTicks: 0, rejectedImplausibleTicks: 0,
+            rejectedActivityClassTicks: 0, rejectedImplausibleTicks: 0, rejectedNoFootfallTicks: 0,
             gravitySamplesAvailable: 0, auxSamplesAvailable: 0)
 
         /// Kotlin twin: `SleepAwareStepCounter.Count.plus`.
@@ -33,6 +52,7 @@ public enum SleepAwareStepCounter {
                 rejectedIsolatedSleepTicks: rejectedIsolatedSleepTicks + other.rejectedIsolatedSleepTicks,
                 rejectedActivityClassTicks: rejectedActivityClassTicks + other.rejectedActivityClassTicks,
                 rejectedImplausibleTicks: rejectedImplausibleTicks + other.rejectedImplausibleTicks,
+                rejectedNoFootfallTicks: rejectedNoFootfallTicks + other.rejectedNoFootfallTicks,
                 gravitySamplesAvailable: gravitySamplesAvailable + other.gravitySamplesAvailable,
                 auxSamplesAvailable: auxSamplesAvailable + other.auxSamplesAvailable)
         }
@@ -42,16 +62,19 @@ public enum SleepAwareStepCounter {
     public final class Accumulator {
         private let sessions: [SleepSession]
         private let hasClasses: Bool
+        private let excluded: [Range<Int>]
         private var previous: StepSample?
         private var outside = 0, awake = 0, sleep = 0, rejectedSleep = 0
-        private var rejectedClass = 0, rejectedImplausible = 0
+        private var rejectedClass = 0, rejectedImplausible = 0, rejectedNoFootfall = 0
         private var gravityAvailable = 0, auxAvailable = 0
         private var pending: [(ts: Int, ticks: Int)] = []
         private var finished = false
 
-        public init(sleepSessions: [SleepSession], hasActivityClasses: Bool) {
+        /// `excludedWindows`: the `[start, end)` of sessions without footfalls (`StepsCounter.stepsInWindow`).
+        public init(sleepSessions: [SleepSession], hasActivityClasses: Bool, excludedWindows: [Range<Int>] = []) {
             sessions = sleepSessions.sorted { $0.start < $1.start }
             hasClasses = hasActivityClasses
+            excluded = excludedWindows
         }
 
         /// Kotlin twin: `SleepAwareStepCounter.Accumulator.acceptPage`.
@@ -69,6 +92,9 @@ public enum SleepAwareStepCounter {
                 guard StepsCounter.isPlausibleDelta(previousTs: prior.ts, currentTs: current.ts,
                                                     delta: delta) else {
                     rejectedImplausible += delta; continue
+                }
+                guard !StepsCounter.isExcluded(current.ts, by: excluded) else {
+                    rejectedNoFootfall += delta; continue
                 }
                 switch SleepAwareStepCounter.context(current.ts, sessions: sessions) {
                 case 0: flush(); outside += delta
@@ -97,6 +123,7 @@ public enum SleepAwareStepCounter {
                          rejectedIsolatedSleepTicks: rejectedSleep,
                          rejectedActivityClassTicks: rejectedClass,
                          rejectedImplausibleTicks: rejectedImplausible,
+                         rejectedNoFootfallTicks: rejectedNoFootfall,
                          gravitySamplesAvailable: gravityAvailable,
                          auxSamplesAvailable: auxAvailable)
         }

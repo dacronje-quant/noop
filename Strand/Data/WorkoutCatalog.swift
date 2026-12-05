@@ -14,12 +14,47 @@ import Foundation
 /// whitelist (#519).
 enum WorkoutCatalog {
 
+    /// The environment HealthKit should receive for a workout session. `either` resolves from whether
+    /// a route was actually captured, rather than pretending every sport without GPS is indoors.
+    enum Environment: String, Codable, Sendable {
+        case indoor
+        case outdoor
+        case either
+    }
+
     /// One selectable activity. `name` is the verbatim stored/display label.
     struct Sport: Identifiable, Hashable {
         let name: String
         /// Types where a route makes sense → GPS hint / default on.
         let isDistanceSport: Bool
+        let environment: Environment
         var id: String { name }
+
+        init(name: String, isDistanceSport: Bool, environment: Environment? = nil) {
+            self.name = name
+            self.isDistanceSport = isDistanceSport
+            self.environment = environment ?? Self.environment(for: name, defaultsToOutdoor: isDistanceSport)
+        }
+
+        private static func environment(for name: String, defaultsToOutdoor: Bool) -> Environment {
+            if defaultsToOutdoor { return .outdoor }
+            if indoorSports.contains(name) { return .indoor }
+            if outdoorSports.contains(name) { return .outdoor }
+            return .either
+        }
+
+        private static let indoorSports: Set<String> = [
+            "Treadmill run", "Treadmill walk", "Indoor cycle", "Pool swim", "Row machine",
+            "Elliptical", "Strength", "Bodybuilding", "Weightlifting", "Powerlifting",
+            "Calisthenics", "Stair climber", "Spinning", "Yoga", "Pilates", "Stretching",
+            "Meditation", "Gaming",
+        ]
+
+        private static let outdoorSports: Set<String> = [
+            "Golf", "Surfing", "Mountain biking", "Skateboarding", "Stand-up paddleboard",
+            "Rucking", "Fishing", "Hunting", "Horseback riding", "Nordic walking",
+            "Kiteboarding", "Motocross", "Disc golf", "Sailing", "Kayaking", "Snowshoeing",
+        ]
     }
 
     /// Ordered to match Android `WorkoutSport.all`: common / distance first, the rest, the EXTRA
@@ -178,5 +213,64 @@ enum WorkoutCatalog {
     static func isOnFoot(_ sportName: String) -> Bool {
         let q = sportName.trimmingCharacters(in: .whitespaces)
         return onFootSportNames.contains { $0.caseInsensitiveCompare(q) == .orderedSame }
+    }
+
+    /// Sports with no footfalls at all, whose strokes and pedalling the strap's motion counter takes for
+    /// steps. Narrower than "not on foot" on purpose: gym and court sports have real strides between their
+    /// other movements. Kept in lockstep with Android `WorkoutSport.NO_FOOTFALL_SPORTS`.
+    static let noFootfallSportNames: Set<String> = [
+        "Pool swim", "Open-water swim", "Cycling", "Indoor cycle", "Mountain biking", "Spinning",
+        "Rowing", "Row machine", "Kayaking", "Stand-up paddleboard", "Surfing", "Sailing", "Wheelchair",
+        // Names Apple Health, Health Connect, activity files, gym machines and WHOOP exports bring
+        // for the same movements. A triathlon ("Swim Bike Run") holds a run and keeps its steps.
+        "Swimming", "Paddling", "Hand cycling", "Wheelchair walk", "Wheelchair run", "Underwater diving",
+        "Scuba diving", "Diving", "Biking", "Indoor Bike", "Rower", "Spin", "Assault bike",
+        "Paddleboarding", "Canoeing",
+    ]
+
+    /// Whether `sportName` (a catalogue name, possibly free-typed) is a sport without footfalls.
+    /// Case-insensitive, whitespace-trimmed.
+    static func isNoFootfall(_ sportName: String) -> Bool {
+        let q = sportName.trimmingCharacters(in: .whitespaces)
+        return noFootfallSportNames.contains { $0.caseInsensitiveCompare(q) == .orderedSame }
+    }
+
+    // MARK: - What the phone's health store is told about where a session happened (#2928)
+
+    /// Where a swim took place, for the health store's own swimming field.
+    enum SwimWater: String, Codable, Sendable { case pool, openWater }
+
+    /// The location facts one session carries into Apple Health.
+    struct HealthLocation: Equatable, Sendable {
+        let environment: Environment
+        let swim: SwimWater?
+
+        /// The indoor flag, or nil when the sport genuinely says nothing about it. nil writes NO flag
+        /// rather than a guess: a reader treats a missing flag as unknown, where `false` asserts outdoors.
+        var isIndoor: Bool? { environment == .either ? nil : environment == .indoor }
+    }
+
+    /// What to tell the health store about one session's location.
+    ///
+    /// A workout written with only an activity type leaves the location unknown, and a reader then falls
+    /// back to outdoors for running, walking and cycling: a treadmill run exported from here showed up in
+    /// Strava as an outdoor run, and a pool swim was indistinguishable from open water. The catalogue
+    /// already knows each sport's environment, so the answer comes from there; `either` is resolved by
+    /// whether the session actually recorded a route, rather than pretending every sport without GPS is
+    /// indoors. (Refs #2928)
+    static func healthLocation(sportNamed name: String, hasRoute: Bool) -> HealthLocation {
+        let declared = sport(named: name)?.environment ?? .either
+        let environment: Environment = (declared == .either && hasRoute) ? .outdoor : declared
+        return HealthLocation(environment: environment, swim: swimWater(sportNamed: name))
+    }
+
+    /// Pool or open water, for a sport that is a swim at all; nil for anything else and for a swim whose
+    /// name does not say (the store then carries no swimming location rather than a guess).
+    static func swimWater(sportNamed name: String) -> SwimWater? {
+        let n = name.lowercased()
+        guard n.contains("swim") else { return nil }
+        if n.contains("pool") { return .pool }
+        if n.contains("open") { return .openWater }   // "Open-water swim", "open water swimming"
+        return nil
     }
 }

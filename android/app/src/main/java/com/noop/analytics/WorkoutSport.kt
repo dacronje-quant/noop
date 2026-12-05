@@ -45,4 +45,23 @@ object WorkoutSport {
         val q = sportName.trim()
         return ON_FOOT_SPORTS.any { it.equals(q, ignoreCase = true) }
     }
+
+    /**
+     * Sports with no footfalls at all, whose strokes and pedalling the strap's motion counter takes for
+     * steps. Kept byte-for-byte in lockstep with Swift `WorkoutCatalog.noFootfallSportNames`.
+     */
+    val NO_FOOTFALL_SPORTS: Set<String> = setOf(
+        "Pool swim", "Open-water swim", "Cycling", "Indoor cycle", "Mountain biking", "Spinning",
+        "Rowing", "Row machine", "Kayaking", "Stand-up paddleboard", "Surfing", "Sailing", "Wheelchair",
+        "Swimming", "Paddling", "Hand cycling", "Wheelchair walk", "Wheelchair run", "Underwater diving",
+        "Scuba diving", "Diving", "Biking", "Indoor Bike", "Rower", "Spin", "Assault bike",
+        "Paddleboarding", "Canoeing",
+    )
+
+    /** Whether [sportName] (a catalogue name, possibly free-typed) is a sport without footfalls.
+     *  Case-insensitive, whitespace-trimmed. Mirrors Swift `WorkoutCatalog.isNoFootfall`. */
+    fun isNoFootfall(sportName: String): Boolean {
+        val q = sportName.trim()
+        return NO_FOOTFALL_SPORTS.any { it.equals(q, ignoreCase = true) }
+    }
 }

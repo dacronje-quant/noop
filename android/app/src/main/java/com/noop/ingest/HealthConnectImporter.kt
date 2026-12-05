@@ -838,26 +838,71 @@ object HealthConnectImporter {
             }
         }
 
-        // Persist. Register the devices we write under so name() lookups resolve.
+        // Persist only rows that are NEW or CHANGED (a7a8b12d): re-reading the window must not report
+        // unchanged rows as new or overwrite analysis-filled columns with nulls.
+        val changedApple: List<AppleDaily>
+        val changedMetrics: List<MetricSeriesRow>
+        val changedDaily: List<DailyMetric>
+        val changedSleep: List<SleepSession>
+        val changedWorkouts: List<WorkoutRow>
         try {
-            if (appleRows.isNotEmpty()) {
+            changedApple = if (appleRows.isEmpty()) emptyList() else {
+                val minDay = appleRows.minOf { it.day }
+                val maxDay = appleRows.maxOf { it.day }
+                val stored = repo.appleDaily(HC_DEVICE, minDay, maxDay).associateBy { it.day }
+                HealthConnectChangeFilter.changedAppleDaily(appleRows, stored)
+            }
+            if (changedApple.isNotEmpty()) {
                 repo.upsertDevice(HC_DEVICE, name = "Health Connect")
-                repo.upsertAppleDaily(appleRows)
+                repo.upsertAppleDaily(changedApple)
             }
-            if (metricSeriesRows.isNotEmpty()) repo.upsertMetricSeries(metricSeriesRows)
-            if (dailyRows.isNotEmpty()) {
+
+            changedMetrics = if (metricSeriesRows.isEmpty()) emptyList() else {
+                val minDay = metricSeriesRows.minOf { it.day }
+                val maxDay = metricSeriesRows.maxOf { it.day }
+                val stored = HashMap<Pair<String, String>, Double>()
+                for (key in metricSeriesRows.map { it.key }.distinct()) {
+                    for (r in repo.metricSeries(HC_DEVICE, key, minDay, maxDay)) {
+                        stored[r.day to r.key] = r.value
+                    }
+                }
+                HealthConnectChangeFilter.changedMetricSeries(metricSeriesRows, stored)
+            }
+            if (changedMetrics.isNotEmpty()) repo.upsertMetricSeries(changedMetrics)
+
+            changedDaily = if (dailyRows.isEmpty()) emptyList() else {
+                val stored = repo.days(WHOOP).associateBy { it.day }
+                HealthConnectChangeFilter.changedDailyMetrics(dailyRows, stored)
+            }
+            if (changedDaily.isNotEmpty()) {
                 repo.upsertDevice(WHOOP, name = "WHOOP")
-                repo.upsertDailyMetrics(dailyRows)
+                repo.upsertDailyMetrics(changedDaily)
             }
+
             // #983: write the collected sleep sessions under WHOOP, but ONLY for days the strap does not
             // already cover (same guard as the daily rows) so a real strap night is never shadowed.
-            val sleepRows = hcSleepSessions.filter { it.first !in coveredDays }.map { it.second }
-            if (sleepRows.isNotEmpty()) {
-                repo.upsertDevice(WHOOP, name = "WHOOP")
-                repo.upsertSleepSessions(sleepRows)
+            val candidateSleep = hcSleepSessions.filter { it.first !in coveredDays }.map { it.second }
+            changedSleep = if (candidateSleep.isEmpty()) emptyList() else {
+                val minStart = candidateSleep.minOf { it.startTs }
+                val maxStart = candidateSleep.maxOf { it.startTs }
+                val stored = repo.sleepSessionsForDevice(WHOOP, minStart, maxStart, limit = 100_000)
+                    .associateBy { it.startTs }
+                HealthConnectChangeFilter.changedSleepSessions(candidateSleep, stored)
             }
-            if (workouts.isNotEmpty()) {
-                repo.upsertWorkouts(workouts)
+            if (changedSleep.isNotEmpty()) {
+                repo.upsertDevice(WHOOP, name = "WHOOP")
+                repo.upsertSleepSessions(changedSleep)
+            }
+
+            changedWorkouts = if (workouts.isEmpty()) emptyList() else {
+                val minStart = workouts.minOf { it.startTs }
+                val maxStart = workouts.maxOf { it.startTs }
+                val stored = repo.workouts(HC_DEVICE, minStart, maxStart, limit = 100_000)
+                    .associateBy { it.startTs to it.sport }
+                HealthConnectChangeFilter.changedWorkouts(workouts, stored)
+            }
+            if (changedWorkouts.isNotEmpty()) {
+                repo.upsertWorkouts(changedWorkouts)
             }
         } catch (e: Exception) {
             return ImportSummary.failure(SOURCE, "Saving Health Connect data failed: ${e.message}")
@@ -874,16 +919,18 @@ object HealthConnectImporter {
         }
 
         val counts = buildMap {
-            if (appleRows.isNotEmpty()) put("appleDaily", appleRows.size)
-            if (dailyRows.isNotEmpty()) put("dailyMetric", dailyRows.size)
-            if (workouts.isNotEmpty()) put("workout", workouts.size)
+            if (changedApple.isNotEmpty()) put("appleDaily", changedApple.size)
+            if (changedDaily.isNotEmpty()) put("dailyMetric", changedDaily.size)
+            if (changedSleep.isNotEmpty()) put("sleepSession", changedSleep.size)
+            if (changedWorkouts.isNotEmpty()) put("workout", changedWorkouts.size)
         }
 
-        // Day range across everything we touched (aggregates + workout start days).
+        // Day range across everything that changed (aggregates + workout start days).
+        val changedWorkoutKeys = changedWorkouts.map { it.startTs to it.sport }.toSet()
         val touchedDays = sortedSetOf<String>().apply {
-            addAll(appleRows.map { it.day })
-            addAll(dailyRows.map { it.day })
-            addAll(workoutDays)   // #1002: same keys the workouts were bucketed under
+            addAll(changedApple.map { it.day })
+            addAll(changedDaily.map { it.day })
+            workouts.forEachIndexed { i, w -> if ((w.startTs to w.sport) in changedWorkoutKeys) add(workoutDays[i]) }
         }
         val firstDay = touchedDays.firstOrNull()
         val lastDay = touchedDays.lastOrNull()

@@ -467,6 +467,7 @@ struct AppleHealthView: View {
                     .buttonStyle(.bordered)
                     .tint(StrandPalette.metricCyan)
                     .disabled(health.syncing)
+                    AppleHealthWriteSwitches()
                 }
 
                 if let err = health.lastError {

@@ -109,4 +109,47 @@ final class WorkoutCatalogTests: XCTestCase {
         }
         XCTAssertEqual(identities.count, WorkoutCatalog.all.count)
     }
+
+    // MARK: - Apple Health location & swim water (#2928)
+
+    func testAnIndoorSportIsIndoorWhateverTheRouteSays() {
+        for sport in ["Treadmill run", "Treadmill walk", "Indoor cycle", "Row machine", "Elliptical",
+                      "Strength", "Yoga", "Pool swim"] {
+            let location = WorkoutCatalog.healthLocation(sportNamed: sport, hasRoute: false)
+            XCTAssertEqual(location.environment, .indoor, sport)
+            XCTAssertEqual(location.isIndoor, true, sport)
+            XCTAssertEqual(WorkoutCatalog.healthLocation(sportNamed: sport, hasRoute: true).isIndoor, true, sport)
+        }
+    }
+
+    func testAnOutdoorSportIsOutdoor() {
+        for sport in ["Golf", "Mountain biking", "Rucking", "Nordic walking", "Kayaking"] {
+            let location = WorkoutCatalog.healthLocation(sportNamed: sport, hasRoute: false)
+            XCTAssertEqual(location.environment, .outdoor, sport)
+            XCTAssertEqual(location.isIndoor, false, sport)
+        }
+    }
+
+    func testASportThatCanBeEitherFollowsTheRoute() {
+        let noRoute = WorkoutCatalog.healthLocation(sportNamed: "Boxing", hasRoute: false)
+        XCTAssertEqual(noRoute.environment, .either)
+        XCTAssertNil(noRoute.isIndoor)
+
+        let withRoute = WorkoutCatalog.healthLocation(sportNamed: "Boxing", hasRoute: true)
+        XCTAssertEqual(withRoute.environment, .outdoor)
+        XCTAssertEqual(withRoute.isIndoor, false)
+
+        XCTAssertNil(WorkoutCatalog.healthLocation(sportNamed: "Spazieren", hasRoute: false).isIndoor)
+        XCTAssertEqual(WorkoutCatalog.healthLocation(sportNamed: "Spazieren", hasRoute: true).isIndoor, false)
+    }
+
+    func testTheSwimmingWater() {
+        XCTAssertEqual(WorkoutCatalog.swimWater(sportNamed: "Pool swim"), .pool)
+        XCTAssertEqual(WorkoutCatalog.swimWater(sportNamed: "Open-water swim"), .openWater)
+        XCTAssertEqual(WorkoutCatalog.swimWater(sportNamed: "open water swimming"), .openWater)
+        XCTAssertNil(WorkoutCatalog.swimWater(sportNamed: "Swimming"), "a bare swim does not say which")
+        XCTAssertNil(WorkoutCatalog.swimWater(sportNamed: "Running"))
+        XCTAssertEqual(WorkoutCatalog.healthLocation(sportNamed: "Open-water swim", hasRoute: false).swim,
+                       .openWater)
+    }
 }

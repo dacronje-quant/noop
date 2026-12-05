@@ -857,6 +857,11 @@ private struct ImportStep: View {
                     message: String(localized: "A WHOOP export backfills recovery, strain, sleep and workouts. Apple Health can add HR, HRV, sleep, SpO₂, steps, workouts and weight.")
                 )
 
+                #if os(iOS)
+                OnboardingAppleHealthConnect()
+                    .frame(maxWidth: 480)
+                #endif
+
                 StrandCard {
                     VStack(spacing: 10) {
                         ImportActionButton(
@@ -1419,6 +1424,61 @@ private struct SecondaryButtonStyle: ButtonStyle {
             .animation(StrandMotion.interactive, value: configuration.isPressed)
     }
 }
+
+#if os(iOS)
+/// Connects Apple Health during setup. Hidden where Health cannot be reached or the build lacks the entitlement.
+private struct OnboardingAppleHealthConnect: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var health: HealthKitBridge
+
+    var body: some View {
+        switch health.auth {
+        case .unavailable, .entitlementMissing:
+            EmptyView()
+        case .unknown, .denied:
+            StrandCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    ImportActionButton(
+                        title: String(localized: "Connect Apple Health"),
+                        systemImage: "heart.fill",
+                        disabled: health.syncing
+                    ) {
+                        Task { await connect() }
+                    }
+                    if health.auth == .denied {
+                        Text("If you don't see the prompt, enable NOOP under Settings › Health › Data Access & Devices.")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        case .authorized:
+            StrandCard {
+                Label {
+                    HStack {
+                        Text(verbatim: "Apple Health")
+                        Spacer(minLength: 8)
+                        Text("Connected").foregroundStyle(StrandPalette.textSecondary)
+                    }
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(StrandPalette.statusPositive)
+                }
+                .font(StrandFont.subhead.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func connect() async {
+        await health.requestAuthorization()
+        await HealthSyncRefreshCoordinator.run(
+            sync: { await health.sync() },
+            refresh: { await model.refreshAfterAppleHealthSync(authorized: health.auth == .authorized) }
+        )
+    }
+}
+#endif
 
 // MARK: - Preview
 

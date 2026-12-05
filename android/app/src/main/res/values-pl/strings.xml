@@ -2885,4 +2885,13 @@
     <string name="raw_diag_ecg_probe_running">Na tym pasku może nadal trwać zapis. Werdykt trafia do strap log.</string>
     <string name="today_customize_live_session_availability">Pojawia się dzisiaj, gdy sesje na żywo są włączone w Ustawieniach lub trwa sesja.</string>
     <string name="l10n_app_changelog_today_your_way_heart_rate_any_5e1308b3">Dziś po swojemu, tętno dostępne dla każdej aplikacji i język włoski</string>
+    <string name="health_connect_type_sleep">Sen</string>
+    <string name="health_connect_type_heart_rate">Tętno</string>
+    <string name="health_connect_type_workouts">Treningi</string>
+    <string name="health_connect_type_weight">Waga</string>
+    <string name="health_connect_type_steps">Kroki</string>
+    <string name="health_connect_write_vitals">Wartości nocne</string>
+    <string name="health_connect_write_vitals_detail">Tętno spoczynkowe, zmienność rytmu, tlen we krwi i częstość oddechów</string>
+    <string name="health_connect_write_steps_note">Opaska tylko szacuje kroki na podstawie ruchu nadgarstka, a wynik zwykle mocno odbiega od prawdy. Liczą je WHOOP 5.0 i MG. WHOOP 4.0 nie ma licznika kroków, więc nic nie jest zapisywane. Nie polecamy tego, zwłaszcza jeśli telefon lub zegarek już liczy kroki.</string>
+    <string name="health_connect_write_stays">Po wyłączeniu nie pojawiają się nowe wpisy. To, co już jest w Health Connect, zostaje.</string>
 </resources>

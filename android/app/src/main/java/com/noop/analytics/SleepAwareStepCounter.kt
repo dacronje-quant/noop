@@ -34,6 +34,8 @@ object SleepAwareStepCounter {
         /** Availability only; neither raw stream changes the production decision yet. */
         val gravitySamplesAvailable: Int,
         val auxSamplesAvailable: Int,
+        /** Ticks inside a session without footfalls (a swim, a ride), which the counter takes for steps. */
+        val rejectedNoFootfallTicks: Int = 0,
     ) {
         operator fun plus(other: Count): Count = Count(
             totalTicks + other.totalTicks,
@@ -45,10 +47,11 @@ object SleepAwareStepCounter {
             rejectedImplausibleTicks + other.rejectedImplausibleTicks,
             gravitySamplesAvailable + other.gravitySamplesAvailable,
             auxSamplesAvailable + other.auxSamplesAvailable,
+            rejectedNoFootfallTicks + other.rejectedNoFootfallTicks,
         )
 
         companion object {
-            val EMPTY = Count(0, 0, 0, 0, 0, 0, 0, 0, 0)
+            val EMPTY = Count(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         }
     }
 
@@ -104,6 +107,7 @@ object SleepAwareStepCounter {
     class Accumulator(
         sleepSessions: List<DetectedSleep>,
         private val hasActivityClasses: Boolean,
+        private val excludedWindows: List<Pair<Long, Long>> = emptyList(),
     ) {
         private val sessions = sleepSessions.sortedBy { it.start }
         private var previous: StepSample? = null
@@ -113,6 +117,7 @@ object SleepAwareStepCounter {
         private var rejectedSleep = 0
         private var rejectedClass = 0
         private var rejectedImplausible = 0
+        private var rejectedNoFootfall = 0
         private var gravityAvailable = 0
         private var auxAvailable = 0
         private var finished = false
@@ -142,6 +147,10 @@ object SleepAwareStepCounter {
                 }
                 if (!StepsCounter.isPlausibleDelta(prior.ts, current.ts, delta)) {
                     rejectedImplausible += delta
+                    continue
+                }
+                if (StepsCounter.isExcluded(current.ts, excludedWindows)) {
+                    rejectedNoFootfall += delta
                     continue
                 }
 
@@ -180,6 +189,7 @@ object SleepAwareStepCounter {
                 rejectedImplausibleTicks = rejectedImplausible,
                 gravitySamplesAvailable = gravityAvailable,
                 auxSamplesAvailable = auxAvailable,
+                rejectedNoFootfallTicks = rejectedNoFootfall,
             )
         }
 

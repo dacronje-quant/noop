@@ -354,4 +354,26 @@ final class HealthWritebackTests: XCTestCase {
         XCTAssertTrue(HealthWriteback.nightIsStillOpen(endTs: 1_000, newestHeartRateTs: 1_000, now: 1_000 + 2 * 3_600 - 1))
         XCTAssertFalse(HealthWriteback.nightIsStillOpen(endTs: 1_000, newestHeartRateTs: 1_000, now: 1_000 + 2 * 3_600))
     }
+
+    // MARK: - Which nights a pass owns (#54)
+
+    func testBridgedNightOutsideWindowIsClaimedNotWritten() {
+        let first = HealthWriteback.SleepFragment(startTs: 1_000, effectiveStartTs: 1_000, endTs: 5_000, stagesJSON: nil)
+        let second = HealthWriteback.SleepFragment(startTs: 6_000, effectiveStartTs: 6_000, endTs: 10_000, stagesJSON: nil)
+        let inside = HealthWriteback.SleepFragment(startTs: 90_000, effectiveStartTs: 90_000, endTs: 110_000, stagesJSON: nil)
+        let plan = HealthWriteback.mergedSleepPlan(groups: [[first, second], [inside]])
+
+        // Window lower bound sits BETWEEN the two fragments of the bridged night.
+        let owned = HealthWriteback.sleepEntriesOwned(plan, fromTs: 3_000, toTs: 120_000)
+        XCTAssertEqual(owned.write.map(\.keyStartTs), [90_000])
+        XCTAssertEqual(Set(owned.claimedKeys), Set([
+            HealthWriteback.appleHealthSleepKey(startTs: 1_000),
+            HealthWriteback.appleHealthSleepKey(startTs: 6_000),
+            HealthWriteback.appleHealthSleepKey(startTs: 90_000),
+        ]))
+    }
+
+    func testStepsKeyShapeIsStable() {
+        XCTAssertEqual(HealthWriteback.appleHealthStepsKey(startTs: 1_700_000_000), "noop:steps:1700000000")
+    }
 }

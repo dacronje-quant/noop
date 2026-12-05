@@ -80,4 +80,27 @@ class StepsCounterTest {
             step(0, 100), step(10, 140), step(20, 170),
         )))
     }
+
+    @Test
+    fun noFootfallWindowExcludesSwimOrRideTicks() {
+        val samples = listOf(step(0, 100, 1), step(10, 120, 1), step(20, 140, 1), step(30, 160, 1))
+        assertEquals(40, StepsCounter.stepsInWindowExcluding(samples, excluding = listOf(15L to 25L)))
+        // End boundary is half-open: ts == 20 is NOT excluded by [10, 20).
+        assertEquals(40, StepsCounter.stepsInWindowExcluding(samples, excluding = listOf(10L to 20L)))
+    }
+
+    @Test
+    fun slotsSumToDailyScaledTotalAndRespectExclusions() {
+        val samples = listOf(
+            step(0, 100, 1),
+            step(60, 130, 1),    // +30 in slot 0
+            step(300, 160, 1),   // +30 in slot 300 (excluded by [250, 350))
+            step(600, 190, 1),   // +30 in slot 600
+        )
+        val slots = StepsCounter.slots(samples, ticksPerStep = 1.5, slotSeconds = 300L, excluding = listOf(250L to 350L))
+        assertEquals(
+            listOf(StepsCounter.Slot(0L, 20), StepsCounter.Slot(600L, 20)),
+            slots,
+        )
+    }
 }

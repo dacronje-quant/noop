@@ -123,6 +123,7 @@ fun DataSourcesScreen(vm: AppViewModel) {
     val hcSyncHours by vm.hcSyncHours.collectAsStateWithLifecycle()
     val hcLastSync by vm.hcLastSync.collectAsStateWithLifecycle()
     val hcWriteback by vm.hcWriteback.collectAsStateWithLifecycle()
+    val hcWriteKinds by vm.hcWriteKinds.collectAsStateWithLifecycle()
     val hcWbStatus by vm.hcWritebackStatus.collectAsStateWithLifecycle()
     // Ask the strap what it is actually doing, here and again when the bond lands. Deliberately not on
     // every connect: NOOP sends an unasked strap nothing, and this is the moment somebody wants the
@@ -388,6 +389,17 @@ fun DataSourcesScreen(vm: AppViewModel) {
         vm.writebackHealthConnectNow()
     }
 
+    val hcStepsWritePermissionLauncher = rememberLauncherForActivityResult(
+        PermissionController.createRequestPermissionResultContract(),
+    ) { granted ->
+        if (granted.containsAll(HealthConnectWriter.STEPS_PERMISSIONS)) {
+            vm.setHcWriteKind(com.noop.ingest.HealthWriteKind.STEPS, true)
+            vm.writebackHealthConnectNow()
+        } else {
+            vm.setHcWriteKind(com.noop.ingest.HealthWriteKind.STEPS, false)
+        }
+    }
+
     fun startWriteback() {
         scope.launch {
             val granted = runCatching {
@@ -650,6 +662,29 @@ fun DataSourcesScreen(vm: AppViewModel) {
                             color = Palette.textTertiary,
                         )
                     }
+                }
+                if (hcWriteback) {
+                    HealthConnectWriteSwitches(
+                        enabledKinds = hcWriteKinds,
+                        onToggle = { kind, on ->
+                            if (kind == com.noop.ingest.HealthWriteKind.STEPS && on) {
+                                scope.launch {
+                                    val granted = runCatching {
+                                        HealthConnectImporter.client(context).permissionController.getGrantedPermissions()
+                                    }.getOrDefault(emptySet())
+                                    if (granted.containsAll(HealthConnectWriter.STEPS_PERMISSIONS)) {
+                                        vm.setHcWriteKind(kind, true)
+                                        vm.writebackHealthConnectNow()
+                                    } else {
+                                        hcStepsWritePermissionLauncher.launch(HealthConnectWriter.STEPS_PERMISSIONS)
+                                    }
+                                }
+                            } else {
+                                vm.setHcWriteKind(kind, on)
+                                if (on) vm.writebackHealthConnectNow()
+                            }
+                        },
+                    )
                 }
             } else {
                 RoadmapNote("Health Connect isn't set up on this device. Install it from Google Play, then return here to import.")

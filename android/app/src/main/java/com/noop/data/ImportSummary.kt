@@ -29,12 +29,14 @@ data class ImportSummary(
      * would quietly overstate coverage.
      */
     val columnCoverageRows: Int = 0,
+    /** True when the import failed (as opposed to succeeding with zero new rows). */
+    val failed: Boolean = false,
 ) {
     val totalRows: Int get() = counts.values.sum()
 
     companion object {
         /** A failed/empty import carrying a reason. */
         fun failure(source: String, reason: String) =
-            ImportSummary(source = source, counts = emptyMap(), message = reason)
+            ImportSummary(source = source, counts = emptyMap(), message = reason, failed = true)
     }
 }
