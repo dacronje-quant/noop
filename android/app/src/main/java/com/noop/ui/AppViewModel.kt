@@ -2578,6 +2578,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val hcLastSync: StateFlow<Long> = _hcLastSync.asStateFlow()
     private val _hcWriteback = MutableStateFlow(NoopPrefs.hcWriteback(appContext))
     val hcWriteback: StateFlow<Boolean> = _hcWriteback.asStateFlow()
+    private val _hcWriteKinds = MutableStateFlow(com.noop.ingest.HealthWriteKind.enabledSet(appContext))
+    val hcWriteKinds: StateFlow<Set<com.noop.ingest.HealthWriteKind>> = _hcWriteKinds.asStateFlow()
 
     // Last writeback outcome (#660). Read from prefs (the writer persists it — including on the
     // background BLE path, which never touches this VM), so Data Sources shows a failing share
@@ -2630,6 +2632,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setHcWriteback(enabled: Boolean) {
         _hcWriteback.value = enabled
         NoopPrefs.setHcWriteback(appContext, enabled)
+    }
+
+    /** Flip one per-data-type Health Connect write switch under the master switch. */
+    fun setHcWriteKind(kind: com.noop.ingest.HealthWriteKind, enabled: Boolean) {
+        kind.setEnabled(appContext, enabled)
+        _hcWriteKinds.value = com.noop.ingest.HealthWriteKind.enabledSet(appContext)
     }
 
     /** One immediate writeback (permissions assumed granted — the UI gates on that). */

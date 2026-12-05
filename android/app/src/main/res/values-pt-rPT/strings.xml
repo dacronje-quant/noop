@@ -2855,4 +2855,13 @@
     <string name="raw_diag_ecg_probe_running">Pode ainda estar a decorrer uma captura nesta pulseira. O veredicto vai para o strap log.</string>
     <string name="today_customize_live_session_availability">Aparece hoje quando as sessões em direto estão ativadas nas Definições ou existe uma sessão ativa.</string>
     <string name="l10n_app_changelog_today_your_way_heart_rate_any_5e1308b3">Hoje à sua maneira, frequência cardíaca para qualquer aplicação e italiano</string>
+    <string name="health_connect_type_sleep">Sono</string>
+    <string name="health_connect_type_heart_rate">Frequência cardíaca</string>
+    <string name="health_connect_type_workouts">Treinos</string>
+    <string name="health_connect_type_weight">Peso</string>
+    <string name="health_connect_type_steps">Passos</string>
+    <string name="health_connect_write_vitals">Valores noturnos</string>
+    <string name="health_connect_write_vitals_detail">Frequência cardíaca em repouso, variabilidade, oxigénio no sangue e frequência respiratória</string>
+    <string name="health_connect_write_steps_note">A bracelete apenas estima os passos pelo movimento do pulso, e o número costuma ficar bastante longe do real. O WHOOP 5.0 e o MG contam-nos. Um WHOOP 4.0 não tem contador de passos, por isso nada é escrito. Não recomendamos, sobretudo se o telemóvel ou relógio já conta os passos.</string>
+    <string name="health_connect_write_stays">Ao desligar algo, deixam de ser acrescentadas novas entradas. O que já está no Health Connect fica lá.</string>
 </resources>

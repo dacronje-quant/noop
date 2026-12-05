@@ -3,6 +3,7 @@ package com.noop.ui
 import com.noop.analytics.WorkoutsTrace
 import com.noop.data.DismissedWorkout
 import com.noop.data.WorkoutRow
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /*
@@ -242,7 +243,7 @@ object WorkoutEditing {
      * live+detected duplicate never shows and can't pollute the Effort/HR read-out.
      */
     fun dedupCrossSource(rows: List<WorkoutRow>): List<WorkoutRow> =
-        collapseCrossSource(dropDetectedShadows(rows))
+        collapseCrossSport(collapseCrossSource(dropDetectedShadows(rows)))
 
     /**
      * The shared cross-source collapse walk behind [dedupCrossSource] and [dedupCrossSourceTrace]. Byte-
@@ -276,6 +277,79 @@ object WorkoutEditing {
                 bucket.add(kept.size)
                 kept.add(row)
             }
+        }
+        return kept
+    }
+
+    // MARK: - One session under two sport names (#2929)
+
+    /** How far two starts may sit apart and still be the same session logged twice. Mirrors Swift. */
+    const val CROSS_SPORT_START_TOLERANCE_S = 60L
+
+    /** Which side of the cross-sport pair a source sits on. Mirrors Swift `WorkoutSource.CrossSportSide`. */
+    enum class CrossSportSide { PHONE_HEALTH, NOOP_OWN, OTHER_IMPORT }
+
+    fun crossSportSide(source: String): CrossSportSide = when (classify(source)) {
+        WorkoutSource.APPLE -> CrossSportSide.PHONE_HEALTH
+        WorkoutSource.WHOOP, WorkoutSource.DETECTED, WorkoutSource.MANUAL -> CrossSportSide.NOOP_OWN
+        WorkoutSource.LIFTING, WorkoutSource.ACTIVITY_FILE -> CrossSportSide.OTHER_IMPORT
+    }
+
+    /**
+     * True when a phone-health row and one of NOOP's OWN rows are the SAME session under two different
+     * sport names. Mirrors Swift `WorkoutSource.crossSportSameSession`. (Refs #2929)
+     */
+    fun crossSportSameSession(a: WorkoutRow, b: WorkoutRow): Boolean {
+        if (sportKey(a.sport) == sportKey(b.sport)) return false
+        val sa = crossSportSide(a.source)
+        val sb = crossSportSide(b.source)
+        val validPair = (sa == CrossSportSide.PHONE_HEALTH && sb == CrossSportSide.NOOP_OWN) ||
+            (sa == CrossSportSide.NOOP_OWN && sb == CrossSportSide.PHONE_HEALTH)
+        if (!validPair) return false
+        if (abs(a.startTs - b.startTs) > CROSS_SPORT_START_TOLERANCE_S) return false
+        return overlapsInTime(a, b)
+    }
+
+    /** Of a [crossSportSameSession] pair, the row to KEEP: NOOP's own. Mirrors Swift. */
+    fun preferredCrossSport(a: WorkoutRow, b: WorkoutRow): WorkoutRow =
+        if (crossSportSide(a.source) == CrossSportSide.PHONE_HEALTH) b else a
+
+    /**
+     * Collapse [crossSportSameSession] pairs, after the same-sport collapse has run. Walks rows in
+     * input order, comparing each only with kept rows whose start bucket can sit within
+     * [CROSS_SPORT_START_TOLERANCE_S]. Mirrors Swift `collapseCrossSport`.
+     */
+    private fun collapseCrossSport(
+        input: List<WorkoutRow>,
+        onMerge: ((winner: WorkoutRow, loser: WorkoutRow) -> Unit)? = null,
+    ): List<WorkoutRow> {
+        if (input.size < 2) return input
+        fun bucket(ts: Long): Long = ts / CROSS_SPORT_START_TOLERANCE_S
+        val kept = ArrayList<WorkoutRow>(input.size)
+        val slotsByBucket = HashMap<Long, ArrayList<Int>>()
+        for (row in input) {
+            val home = bucket(row.startTs)
+            val candidates = ArrayList<Int>()
+            for (neighbour in (home - 1)..(home + 1)) {
+                slotsByBucket[neighbour]?.let { candidates.addAll(it) }
+            }
+            candidates.sort()
+            val hit = candidates.firstOrNull { crossSportSameSession(kept[it], row) }
+            if (hit == null) {
+                slotsByBucket.getOrPut(home) { ArrayList() }.add(kept.size)
+                kept.add(row)
+                continue
+            }
+            val existing = kept[hit]
+            val winner = preferredCrossSport(existing, row)
+            onMerge?.invoke(winner, if (winner === existing) row else existing)
+            val was = bucket(existing.startTs)
+            val now = bucket(winner.startTs)
+            if (was != now) {
+                slotsByBucket[was]?.remove(hit)
+                slotsByBucket.getOrPut(now) { ArrayList() }.add(hit)
+            }
+            kept[hit] = winner
         }
         return kept
     }
@@ -321,7 +395,7 @@ object WorkoutEditing {
         // shows; the callback records one dedup line per collapsed pair. winner/loser come from the REAL
         // [preferred] decision (identity, not a startTs+source tuple that collides on a same-start same-source
         // pair). traceSportKey reads the winner's sport — same sportKey as the loser, so the token is stable.
-        val kept = collapseCrossSource(input) { winner, loser ->
+        val recordMerge: (WorkoutRow, WorkoutRow) -> Unit = { winner, loser ->
             lines.add(
                 WorkoutsTrace.dedupLine(
                     sportKey = traceSportKey(winner.sport), // PRIVACY: catalogue key or "custom", never free text
@@ -330,6 +404,8 @@ object WorkoutEditing {
                 ),
             )
         }
+        val sameSport = collapseCrossSource(input, recordMerge)
+        val kept = collapseCrossSport(sameSport, recordMerge)
         return kept to lines
     }
 

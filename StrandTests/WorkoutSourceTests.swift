@@ -588,4 +588,25 @@ final class WorkoutSourceTests: XCTestCase {
         XCTAssertEqual(newEnd.timeIntervalSince(newStart), end.timeIntervalSince(start))
     }
 
+    // MARK: - Cross-sport duplicate collapsing (#2929)
+
+    func testCrossSportDuplicateFromAppleHealthCollapsesIntoNoopOwn() {
+        let noop = row(start: 10_000, end: 12_000, sport: "Treadmill run", source: "manual", avgHr: 145)
+        let health = row(start: 10_020, end: 12_010, sport: "Running", source: "apple-health", avgHr: 145)
+        let kept = WorkoutSource.dedupCrossSource([health, noop])
+        XCTAssertEqual(kept, [noop])
+        let (traceKept, trace) = WorkoutSource.dedupCrossSourceTrace([health, noop])
+        XCTAssertEqual(traceKept, kept)
+        XCTAssertEqual(trace.count, 1)
+    }
+
+    func testCrossSportDoesNotCollapseOtherImportersOrFarStarts() {
+        let noop = row(start: 10_000, end: 12_000, sport: "Strength", source: "manual")
+        let lifting = row(start: 10_000, end: 12_000, sport: "Weightlifting", source: "lifting")
+        XCTAssertEqual(WorkoutSource.dedupCrossSource([noop, lifting]).count, 2)
+
+        let farHealth = row(start: 10_120, end: 12_000, sport: "Running", source: "apple-health")
+        XCTAssertEqual(WorkoutSource.dedupCrossSource([noop, farHealth]).count, 2)
+    }
+
 }

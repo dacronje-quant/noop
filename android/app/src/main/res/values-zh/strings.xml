@@ -2833,4 +2833,13 @@
     <string name="raw_diag_ecg_probe_running">此腕带上可能仍在采集。结论会写入 strap log。</string>
     <string name="today_customize_live_session_availability">在设置中启用Live Sessions 实时记录或有正在进行的训练时，今天会显示此部分。</string>
     <string name="l10n_app_changelog_today_your_way_heart_rate_any_5e1308b3">自定义「今天」页面、任何应用都能读取的心率，以及意大利语</string>
+    <string name="health_connect_type_sleep">睡眠</string>
+    <string name="health_connect_type_heart_rate">心率</string>
+    <string name="health_connect_type_workouts">训练</string>
+    <string name="health_connect_type_weight">体重</string>
+    <string name="health_connect_type_steps">步数</string>
+    <string name="health_connect_write_vitals">夜间数值</string>
+    <string name="health_connect_write_vitals_detail">静息心率、心率变异性、血氧和呼吸频率</string>
+    <string name="health_connect_write_steps_note">手环只是根据手腕动作估算步数，数字通常偏差较大。WHOOP 5.0 和 MG 会计步。WHOOP 4.0 没有计步器，因此不会写入任何内容。我们不建议开启，尤其是当您的手机或手表已经在计步时。</string>
+    <string name="health_connect_write_stays">关闭后不再添加新条目。已在 Health Connect 中的内容会保留。</string>
 </resources>

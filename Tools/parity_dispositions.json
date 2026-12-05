@@ -436,6 +436,217 @@
       "identity_sha256": "6aa52285ae46cf0ae75a690feee01765f9401825b6c9845c146163fdf5b2bb3e",
       "platform": "swift",
       "rationale": "A LOCAL binding inside the private v16 ECG decoder (#2847), not a static constant. The ledger's Swift rule treats any four-space `let` in a file-scope function as a candidate `static let`, which is how it finds file-scope constants without parsing, so a local in a top-level `private func` lands in the inventory. The Kotlin twin's equivalent is a local `val` in its own decodeWhoop5HistoricalV16, which the Kotlin rule never inventories because it matches `const val` only, and a Set-valued or object-valued local cannot be `const` in Kotlin at all. There is nothing to pair and nothing to change in either decoder."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandAnalytics/Sources/StrandAnalytics/AnalyticsEngine.swift::analyzeDay/35#1",
+      "identity_sha256": "aa32ea8154e6f45e97790e54b9e5e3ca2dc26a3dc1991e50604b34118d0c213a",
+      "platform": "swift",
+      "rationale": "Swift AnalyticsEngine.analyzeDay gained stepExclusions (arity 34->35) in lockstep with Kotlin analyzeDay/34."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/analytics/AnalyticsEngine.kt::analyzeDay/34#1",
+      "identity_sha256": "b282e974d09eb5a7cda4f3b9bc682ac4bd9cb0f3ac2b603c8edd4dd1ca7f199f",
+      "platform": "kotlin",
+      "rationale": "Kotlin AnalyticsEngine.analyzeDay gained stepExclusions (arity 33->34) in lockstep with Swift analyzeDay/35."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-constant",
+      "identity": "swift\u0000Packages/StrandImport/Sources/StrandImport/HealthWriteback.swift::sleepReadLeadSeconds",
+      "identity_sha256": "42b3d0967b6e559872fd400c1ecdac4237082ade95c6e56d740bd0201ea74728",
+      "platform": "swift",
+      "rationale": "Apple Health sleep write-back read lead window (86400s); Android Health Connect uses its own sleep writer."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandImport/Sources/StrandImport/HealthWriteback.swift::sleepEntriesOwned/3#1",
+      "identity_sha256": "7e95e14f12364f868027663caf12c25a7a8bc96532983e931ebac2e176b084dd",
+      "platform": "swift",
+      "rationale": "Apple Health (HealthKit) write-back helper; Android Health Connect uses its own clientRecordId/writer path."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "swift\u0000Packages/StrandImport/Sources/StrandImport/HealthWriteback.swift::appleHealthStepsKey/1#1",
+      "identity_sha256": "2f00333f5b528a0b750bce63f57864c4ddad788f53de4e51cec038df8a1902ed",
+      "platform": "swift",
+      "rationale": "Apple Health (HealthKit) write-back helper; Android Health Connect uses its own clientRecordId/writer path."
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/analytics/WorkoutSport.kt::isNoFootfall/1#1",
+      "identity_sha256": "10e845c50dc4faa1caba76b77878a1df94f9c089782bea6db9fa0f696c515896",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift WorkoutCatalog.isNoFootfall in the excluded app layer.",
+      "twin_path": "Strand/Data/WorkoutCatalog.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-file",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthWriteKind.kt",
+      "identity_sha256": "5228a8823d89e28daf4c51b81a715e46b098fd560284f60f9cc02abf1340388b",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift HealthWriteKind in the excluded app layer.",
+      "twin_path": "Strand/Data/HealthWriteKind.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthWriteKind.kt::isEnabled/1#1",
+      "identity_sha256": "f882194da81d58ffdefb05d8b3d3a4731ae59946ec9a9129a43a86fc68660abd",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift HealthWriteKind in the excluded app layer.",
+      "twin_path": "Strand/Data/HealthWriteKind.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthWriteKind.kt::setEnabled/2#1",
+      "identity_sha256": "740c8e8a7067761bedb847509401f6a0c8c306b789f8c4c1cc7ac6f4d0f2aa38",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift HealthWriteKind in the excluded app layer.",
+      "twin_path": "Strand/Data/HealthWriteKind.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthWriteKind.kt::enabledSet/1#1",
+      "identity_sha256": "f4c2d0661f98d369cb942fb1e41af94abb3ef74280b073e04beb0d1fd9d6ed0e",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift HealthWriteKind in the excluded app layer.",
+      "twin_path": "Strand/Data/HealthWriteKind.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthWriteKind.kt::byId/1#1",
+      "identity_sha256": "b78315cca32e3b8ff63da36b8269b0db8503f6b4445afad9cb507934bc80e204",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift HealthWriteKind in the excluded app layer.",
+      "twin_path": "Strand/Data/HealthWriteKind.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-file",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/StrapStepExport.kt",
+      "identity_sha256": "e16f2684d849f3897946798578ecec74923f47f9bf66a8263aa32dd40f11ff9c",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift StrapStepExport in the excluded app layer.",
+      "twin_path": "Strand/Data/StrapStepExport.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-constant",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/StrapStepExport.kt::SLOT_SECONDS",
+      "identity_sha256": "641746a2b69eb081eb521e12312b4991b0e2e27d233d6cc4005d79f876dfe92b",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift StrapStepExport.slotSeconds in the excluded app layer.",
+      "twin_path": "Strand/Data/StrapStepExport.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/StrapStepExport.kt::planDay/8#1",
+      "identity_sha256": "b0da36daceb05cd51724716d0350f7ce418638e0b4c985f8eb6147befe3efb06",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift StrapStepExport in the excluded app layer.",
+      "twin_path": "Strand/Data/StrapStepExport.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/StrapStepExport.kt::noFootfallSpans/1#1",
+      "identity_sha256": "0b450411356cd8c5f74b8dfd3cf75836078d8451d8434bc6d27e0938dfacad34",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift StrapStepExport in the excluded app layer.",
+      "twin_path": "Strand/Data/StrapStepExport.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/StrapStepExport.kt::changedDays/7#1",
+      "identity_sha256": "5ef9d2711eab0c4bedcfd635368372e1795be9d152bb4cd987d5fef79c3aa626",
+      "platform": "kotlin",
+      "rationale": "Mirrors Swift StrapStepExport in the excluded app layer.",
+      "twin_path": "Strand/Data/StrapStepExport.swift"
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectWriter.kt::writeSteps/5#1",
+      "identity_sha256": "06eb8e932bf3606dab810b23870fce4afa7e88f0ea363fda0fcc1c1f5b231a64",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect StepsRecord writer; iOS uses HealthKitBridge.writeSteps."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-file",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt",
+      "identity_sha256": "7a123e77d08b2336d5024f083fef118b0ea7260dc58164541a6754a25d976fad",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt::changedAppleDaily/2#1",
+      "identity_sha256": "2632cff5d57af4f4ae91465ab96abadb812c176b1e5bb7f19e8ab7aea5ea6ab9",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt::changedDailyMetrics/2#1",
+      "identity_sha256": "466cdb82895fdf8ce1176ea823856fbd64691694c3c968f54a20041191a78e87",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt::changedMetricSeries/2#1",
+      "identity_sha256": "c9dedf40407d91e984056ce37a0d751ce2eafa08c1741bdf1d30df90eef42fbc",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt::changedSleepSessions/2#1",
+      "identity_sha256": "4e7172b0aff5b2c0863770f8af3b52818a9bcdb8b79153a9e7d9c2a8539cdbf1",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt::mergeWorkouts/1#1",
+      "identity_sha256": "05777823102507d4a626eb05268651da6c1a959103f6123abf46cb404022ab72",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt::changedWorkouts/2#1",
+      "identity_sha256": "8e501885811013a113c584690d88d6f6f2d40e8c5ada8a5a960a6b645c2bdcdb",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/ingest/HealthConnectChangeFilter.kt::filledFieldCount/1#1",
+      "identity_sha256": "0a596954a39a4e5d3f82572ed5b3bed5a1b32f48a0d42422553ca7a8c60ec783",
+      "platform": "kotlin",
+      "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
     }
   ]
 }

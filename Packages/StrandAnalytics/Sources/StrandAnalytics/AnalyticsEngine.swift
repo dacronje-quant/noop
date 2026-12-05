@@ -393,6 +393,9 @@ public enum AnalyticsEngine {
                                   // pre-midnight night span the calendar day omits.
                                   dayHr: [HRSample]? = nil,
                                   daySteps: [StepSample]? = nil,
+                                  // The `[start, end)` of the day's sessions without footfalls (a swim, a ride):
+                                  // their strokes and pedalling are not steps (`StepsCounter.stepsInWindow`).
+                                  stepExclusions: [Range<Int>] = [],
                                   dayGravity: [GravitySample]? = nil,
                                   // Wear-gated nightly skin-temp mean is harvested here
                                   // (baseline-independent); IntelligenceEngine seeds a personal
@@ -1037,7 +1040,7 @@ public enum AnalyticsEngine {
             // (#277); the wrap-aware tick math itself lives in the shared StepsCounter kernel so the daily
             // and per-workout (#398) totals can never disagree.
             let inDay = (daySteps ?? steps).filter { tsInDay($0.ts) }
-            guard let ticks = StepsCounter.stepsInWindow(inDay) else { return nil }
+            guard let ticks = StepsCounter.stepsInWindowExcluding(inDay, excluding: stepExclusions) else { return nil }
             // @57 counts motion ticks, not validated steps — the 5/MG counter overcounts. Divide
             // by the user-calibrated ticks-per-step (default 1.0 = raw pass-through; floor 0.5 so
             // a bad pref can at most double, never explode, the total). (#139)

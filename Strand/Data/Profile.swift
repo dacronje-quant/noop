@@ -99,6 +99,12 @@ final class ProfileStore: ObservableObject {
         static let avatar = "profile.avatarImageData"
     }
 
+    /// Read the persisted step calibration outside the main-actor `ProfileStore` instance.
+    nonisolated static var persistedStepTicksPerStep: Double {
+        let raw = UserDefaults.standard.object(forKey: K.stepScale) as? Double ?? 1.0
+        return min(max(raw, 0.5), 30.0)
+    }
+
     init() {
         // #146 age migration. `dateOfBirth` is authoritative whenever it exists, so age advances on
         // its own. A pre-#146 install — or a `.noopbak` restore, which writes only the legacy Int age

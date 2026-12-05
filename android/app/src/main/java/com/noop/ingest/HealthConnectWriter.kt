@@ -14,6 +14,7 @@ import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.Vo2MaxRecord
 import com.noop.data.MetricSeriesRow
 import androidx.health.connect.client.records.metadata.Metadata
@@ -22,6 +23,7 @@ import androidx.health.connect.client.units.Percentage
 import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
 import com.noop.ui.NoopPrefs
+import com.noop.ui.ProfileStore
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -181,22 +183,76 @@ object HealthConnectWriter {
         // and folded into the result instead of collapsing to a silent 0, so the UI can surface them (#660).
         var total = 0
         val failures = mutableListOf<WritebackFailure>()
-        if (records.isNotEmpty()) {
+        val enabled = HealthWriteKind.enabledSet(context)
+        if (HealthWriteKind.VITALS in enabled && records.isNotEmpty()) {
             runCatching { client.insertRecords(records); records.size }
                 .fold({ total += it }, { failures += it.writebackCategory() })
         }
-        runCatching { writeHeartRate(client, context, repo, deviceId, version) }
-            .fold({ total += it }, { failures += it.writebackCategory() })
-        runCatching { writeSleep(client, context, repo, deviceId) }
-            .fold({ total += it }, { failures += it.writebackCategory() })
+        if (HealthWriteKind.HEART_RATE in enabled) {
+            runCatching { writeHeartRate(client, context, repo, deviceId, version) }
+                .fold({ total += it }, { failures += it.writebackCategory() })
+        }
+        if (HealthWriteKind.SLEEP in enabled) {
+            runCatching { writeSleep(client, context, repo, deviceId) }
+                .fold({ total += it }, { failures += it.writebackCategory() })
+        }
+        if (HealthWriteKind.STEPS in enabled) {
+            runCatching { writeSteps(client, context, repo, deviceId, version) }
+                .fold({ total += it }, { failures += it.writebackCategory() })
+        }
         // #1525: separate attempt on purpose. The daily records above go in ONE insertRecords call, so a
         // missing permission there loses resting HR, HRV, SpO2 and respiratory rate together. On its own,
         // an ungranted VO2 max permission costs only VO2 max and is categorized like any other failure.
-        runCatching { writeVo2Max(client, repo, deviceId, version) }
-            .fold({ total += it }, { failures += it.writebackCategory() })
+        if (HealthWriteKind.VITALS in enabled) {
+            runCatching { writeVo2Max(client, repo, deviceId, version) }
+                .fold({ total += it }, { failures += it.writebackCategory() })
+        }
         val result = WritebackResult(total, failures.distinct())
         recordStatus(context, result)
         return result
+    }
+
+    /** Write the strap's counted steps as five-minute [StepsRecord] slots, gated by [HealthWriteKind.STEPS]. */
+    private suspend fun writeSteps(
+        client: HealthConnectClient,
+        context: Context,
+        repo: WhoopRepository,
+        deviceId: String,
+        version: Long,
+    ): Int {
+        val now = System.currentTimeMillis() / 1000L
+        val fromTs = now - WINDOW_DAYS * 86_400L
+        val zone = ZoneId.systemDefault()
+        val ticksPerStep = ProfileStore.from(context).stepTicksPerStep
+        val written = NoopPrefs.hcStepsWritten(context)
+        val days = StrapStepExport.changedDays(repo, deviceId, ticksPerStep, fromTs, now, written, zone)
+        if (days.isEmpty()) return 0
+        val oldest = LocalDate.now().minusDays(WINDOW_DAYS).toString()
+        val record = written.filterKeys { it >= oldest }.toMutableMap()
+        var total = 0
+        for (day in days) {
+            val recs = day.slots.map { slot ->
+                val start = Instant.ofEpochSecond(slot.startTs)
+                val end = Instant.ofEpochSecond(slot.startTs + StrapStepExport.SLOT_SECONDS)
+                StepsRecord(
+                    startTime = start,
+                    startZoneOffset = zone.rules.getOffset(start),
+                    endTime = end,
+                    endZoneOffset = zone.rules.getOffset(end),
+                    count = slot.steps.toLong(),
+                    metadata = Metadata(
+                        clientRecordId = "noop-steps-${slot.startTs}",
+                        clientRecordVersion = version,
+                    ),
+                )
+            }
+            if (recs.isNotEmpty()) {
+                total += insertChunked(client, recs)
+            }
+            record[day.day] = day.witness
+            NoopPrefs.setHcStepsWritten(context, record)
+        }
+        return total
     }
 
     /** Persist the last writeback outcome (PII-safe category + count + time) for the Data Sources UI (#660). */
@@ -432,6 +488,9 @@ object HealthConnectWriter {
      */
     val VO2MAX_PERMISSIONS: Set<String> = setOf(HealthPermission.getWritePermission(Vo2MaxRecord::class))
 
+    /** Write permission for strap steps; requested ONLY when [HealthWriteKind.STEPS] is switched on. */
+    val STEPS_PERMISSIONS: Set<String> = setOf(HealthPermission.getWritePermission(StepsRecord::class))
+
     /** Write-permission strings for exercise sessions + distance; union into the writeback request. */
     val EXERCISE_PERMISSIONS: Set<String> = setOf(
         HealthPermission.getWritePermission(ExerciseSessionRecord::class),
@@ -466,6 +525,7 @@ object HealthConnectWriter {
     /** Insert one workout's records into Health Connect. Opt-in caller. Returns a [WritebackResult] so a
      *  failed exercise share is visible instead of silently swallowed, and records the outcome (#660). */
     suspend fun writeExercise(context: Context, row: WorkoutRow, exerciseType: Int): WritebackResult {
+        if (!HealthWriteKind.WORKOUTS.isEnabled(context)) return WritebackResult.UNAVAILABLE
         if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return WritebackResult.UNAVAILABLE
         val recs = buildExerciseRecords(row, exerciseType)
         val result = runCatching { HealthConnectClient.getOrCreate(context).insertRecords(recs); recs.size }

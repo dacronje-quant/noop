@@ -906,6 +906,16 @@ object IntelligenceEngine {
         // one scoring pass, and the Swift twin reads `TimeZone.current` at each call for the same reason
         // it is cheap there.
         val dayWindowSkewZoneRules = java.time.ZoneId.systemDefault().rules
+        // Sessions without footfalls (swims, rides, rows): their strokes and pedalling are not steps.
+        val stepExclusionSpans: List<Pair<Long, Long>> = (
+            repo.workouts(importedDeviceId, skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY) +
+                repo.workouts("apple-health", skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY) +
+                repo.workouts("health-connect", skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY)
+            ).asSequence()
+            .filter { it.endTs > it.startTs && WorkoutSport.isNoFootfall(it.sport) }
+            .map { it.startTs to it.endTs }
+            .sortedBy { it.first }
+            .toList()
         for (offset in 0 until maxDays) {
             val dayStart = nowLocalMidnight - offset * SECONDS_PER_DAY
             val day = AnalyticsEngine.dayString(dayStart, tzOffsetSeconds)
@@ -975,6 +985,12 @@ object IntelligenceEngine {
                     Whoop4SkinTemp.deviceAnchorRaw(windowSkin.map { it.raw })?.let { skinAnchorByOwner[owner] = it }
                     skinAnchorResolvedOwners.add(owner)
                 }
+                val dayNoFootfall = stepExclusionSpans.filter {
+                    it.first < dayStart + 2 * SECONDS_PER_DAY && dayStart - SECONDS_PER_DAY < it.second
+                }
+                val noFootfallKey = if (dayNoFootfall.isEmpty()) "" else {
+                    "|noFootfall=" + dayNoFootfall.joinToString(",") { "${it.first}-${it.second}" }
+                }
                 val key = rrAwareDayCacheKey(
                     repo, owner, from, to, skinAnchorByOwner[owner],
                     unlabelledAliasOfWhoop5 = activeWhoop5RR && owner == com.noop.data.WhoopRepository.WHOOP_SOURCE,
@@ -983,7 +999,7 @@ object IntelligenceEngine {
                     // midnight and invalidate yesterday, charging EVERY user an extra day's re-score to
                     // protect lines they never see. Gating it keeps the default path exactly as it was and
                     // makes the cost what this change claims: paid only while a trace is on.
-                    hrvWindowDetail = hrvTraceSink != null && dayStart == nowLocalMidnight)
+                    hrvWindowDetail = hrvTraceSink != null && dayStart == nowLocalMidnight) + noFootfallKey
                 dayCacheKey = key
                 val cached = reusableDayScan(day, key)
                 if (cached != null) {
@@ -1187,6 +1203,9 @@ object IntelligenceEngine {
                 steps = steps,
                 dayHr = dayHr,
                 daySteps = daySteps,
+                stepExclusions = stepExclusionSpans.filter {
+                    it.first < dayStart + 2 * SECONDS_PER_DAY && dayStart - SECONDS_PER_DAY < it.second
+                },
                 dayGravity = dayGrav,
                 skinTemp = skin,
                 skinTempFamily = skinFamily,   // #938

@@ -74,4 +74,26 @@ final class StepsCounterTests: XCTestCase {
             step(0, 100), step(10, 140), step(20, 170),
         ]), 70)
     }
+
+    func testNoFootfallWindowExcludesSwimOrRideTicks() {
+        // Samples at 0 -> 10 (+20), 10 -> 20 (+20, inside [15, 25)), 20 -> 30 (+20, at 30 outside).
+        let samples = [step(0, 100, 1), step(10, 120, 1), step(20, 140, 1), step(30, 160, 1)]
+        XCTAssertEqual(StepsCounter.stepsInWindowExcluding(samples, excluding: [15..<25]), 40)
+        // End boundary is half-open: ts == 20 is NOT excluded by [10, 20).
+        XCTAssertEqual(StepsCounter.stepsInWindowExcluding(samples, excluding: [10..<20]), 40)
+    }
+
+    func testSlotsSumToDailyScaledTotalAndRespectExclusions() {
+        let samples = [
+            step(0, 100, 1),
+            step(60, 130, 1),    // +30 in slot 0
+            step(300, 160, 1),   // +30 in slot 300 (excluded by [250, 350))
+            step(600, 190, 1),   // +30 in slot 600
+        ]
+        let slots = StepsCounter.slots(samples, ticksPerStep: 1.5, slotSeconds: 300, excluding: [250..<350])
+        XCTAssertEqual(slots, [
+            StepsCounter.Slot(startTs: 0, steps: 20),
+            StepsCounter.Slot(startTs: 600, steps: 20),
+        ])
+    }
 }

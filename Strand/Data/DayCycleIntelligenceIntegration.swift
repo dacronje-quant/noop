@@ -282,7 +282,15 @@ import WhoopStore
             let lastDay = AnalyticsEngine.dayString(max(window.onset, window.endExclusive - 1), offsetSec: offsetSec)
             let dayWitness = witnesses.keys.filter { $0 >= firstDay && $0 <= lastDay }.sorted()
                 .map { "\($0)=\(witnesses[$0] ?? "")" }.joined(separator: "|")
+            // Sessions without footfalls in the cycle: their ticks are not steps, and a session imported
+            // after the cycle was counted must count it again.
+            let noFootfall = workouts
+                .filter { $0.endTs > $0.startTs && WorkoutCatalog.isNoFootfall($0.sport) }
+                .map { $0.startTs..<$0.endTs }
+                .filter { $0.lowerBound < window.endExclusive && window.onset < $0.upperBound }
+                .sorted { $0.lowerBound < $1.lowerBound }
             let key = "\(identity)|\(window.sleepId)|\(window.onset)|\(active ? 0 : window.endExclusive)"
+                + "|noFootfall=\(noFootfall.map { "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ","))"
                 + "|stepRevision=\(revisions.joined(separator: "|"))|sleepContext=\(contextSignature)"
                 + "|days=\(dayWitness)"
             var cached = cache.cycles[window.sleepId]
@@ -292,7 +300,7 @@ import WhoopStore
                     let hasClasses = try await store.hasStepActivityClasses(
                         deviceId: segment.owner, from: segment.onset, to: segment.endExclusive)
                     let accumulator = SleepAwareStepCounter.Accumulator(
-                        sleepSessions: sleepContexts, hasActivityClasses: hasClasses)
+                        sleepSessions: sleepContexts, hasActivityClasses: hasClasses, excludedWindows: noFootfall)
                     var segmentSamples = 0
                     if index == 0, let predecessor = try await store.stepSampleBefore(
                         deviceId: segment.owner, before: segment.onset) {

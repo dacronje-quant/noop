@@ -1188,6 +1188,14 @@ final class IntelligenceEngine: ObservableObject {
                 try? await store.rrIntervals(deviceId: o, from: f, to: t, limit: StreamReadCap.rr,
                                             unlabelledAliasOfWhoop5: activeWhoop5RR && o == Repository.whoopSource)
             }
+            // Sessions without footfalls (swims, rides, rows): their strokes and pedalling are not steps.
+            let stepExclusionHi = nowLocalMidnight + 86_400
+            var stepExclusionRows = (try? await store.workouts(deviceId: deviceId, from: skinAnchorScanFrom, to: stepExclusionHi, limit: 2_000)) ?? []
+            stepExclusionRows += (try? await store.workouts(deviceId: "apple-health", from: skinAnchorScanFrom, to: stepExclusionHi, limit: 2_000)) ?? []
+            let stepExclusionSpans: [Range<Int>] = stepExclusionRows
+                .filter { $0.endTs > $0.startTs && WorkoutCatalog.isNoFootfall($0.sport) }
+                .map { $0.startTs..<$0.endTs }
+                .sorted { $0.lowerBound < $1.lowerBound }
             var paceMark = DispatchTime.now().uptimeNanoseconds
             for offset in 0..<maxDays {
                 if offset > 0 { await RescoreBackgroundScheduler.paceIfBackgrounded(since: &paceMark) }
@@ -1254,6 +1262,11 @@ final class IntelligenceEngine: ObservableObject {
                     }
                     if let fp = try? await store.hrFingerprint(deviceId: owner, from: from, to: to),
                        let streamFp = try? await store.dayStreamFingerprint(deviceId: owner, from: from, to: to) {
+                        let dayNoFootfall = stepExclusionSpans.filter {
+                            $0.lowerBound < dayStart + 2 * 86_400 && dayStart - 86_400 < $0.upperBound
+                        }
+                        let noFootfallSuffix = dayNoFootfall.isEmpty ? "" :
+                            "|noFootfall=" + dayNoFootfall.map { "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ",")
                         let key = AnalyzeRecentDayCache.cacheKey(
                             owner: owner, hrCount: fp.count, hrMaxTs: fp.maxTs,
                             skinAnchorRaw: skinAnchorByOwner[owner],
@@ -1264,7 +1277,7 @@ final class IntelligenceEngine: ObservableObject {
                             // watermark gate above, never this one. Both reads are index-only aggregates
                             // over the same `(deviceId, ts)` keys; a miss costs the 7 full stream reads
                             // this gate exists to skip.
-                            streams: streamFp + "|rrAlias5=\(activeWhoop5RR && owner == Repository.whoopSource)",
+                            streams: streamFp + "|rrAlias5=\(activeWhoop5RR && owner == Repository.whoopSource)" + noFootfallSuffix,
                             // #1575: `hrvTraceActive &&` matters. With the HRV trace OFF no detail
                             // line is ever produced, so the flag describes nothing — but it would still
                             // flip at midnight and invalidate yesterday, charging EVERY user an extra
@@ -1525,6 +1538,10 @@ final class IntelligenceEngine: ObservableObject {
                                                      hr: hr, rr: rr, resp: resp,
                                                      vendorResp: vendorResp, gravity: grav,
                                                      steps: steps, dayHr: dayHr, daySteps: daySteps,
+                                                     stepExclusions: stepExclusionSpans.filter {
+                                                         $0.lowerBound < dayStart + 2 * 86_400
+                                                             && dayStart - 86_400 < $0.upperBound
+                                                     },
                                                      dayGravity: dayGrav,
                                                      skinTemp: skin,
                                                      skinTempFamily: skinFamily,   // #938

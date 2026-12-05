@@ -61,6 +61,10 @@ final class HealthKitBridge: ObservableObject {
     /// The most recent failure surfaced by `sync` / `writeBack`. Cleared on a successful run. UI binds
     /// here so an Apple Health auth revoke, quota hit, or invalid sample is visible instead of silent.
     @Published private(set) var lastError: String?
+    /// The pending write follows a pass whose reads failed, so its success must not clear that message.
+    private var writeBackFollowsFailedRead = false
+    /// The permission request for types HealthKit still calls undecided went out in this process.
+    private var askedForUndecidedTypes = false
 
     private let store = HKHealthStore()
     private let repo: Repository
@@ -109,6 +113,11 @@ final class HealthKitBridge: ObservableObject {
         for id in HealthKitBridge.quantityWriteIds + HealthKitBridge.highResQuantityWriteIds
             where !HealthKitBridge.writeDenied.contains(id) {
             if let t = HKObjectType.quantityType(forIdentifier: id) { s.insert(t) }
+        }
+        // Strap steps start OFF and ask for their share permission only when switched on (#1231f298).
+        if HealthWriteKind.steps.isOn(),
+           let steps = HKObjectType.quantityType(forIdentifier: .stepCount) {
+            s.insert(steps)
         }
         if let sleep = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { s.insert(sleep) }
         s.insert(HKObjectType.workoutType())
@@ -198,11 +207,17 @@ final class HealthKitBridge: ObservableObject {
         // FOREGROUND only. `sync` is also driven by background observer wakes, and asking there would
         // spend the one request we get where no sheet can be presented — if that call reported success
         // without showing anything, the signature would be stored and the user never asked at all.
-        guard auth == .authorized,
-              UIApplication.shared.applicationState == .active,
-              UserDefaults.standard.string(forKey: HealthKitBridge.readTypeSignatureKey)
-                  != authorizationTypeSignature
-        else { return }
+        guard auth == .authorized, UIApplication.shared.applicationState == .active else { return }
+        let changed = UserDefaults.standard.string(forKey: HealthKitBridge.readTypeSignatureKey)
+            != authorizationTypeSignature
+        let undecided = askedForUndecidedTypes || changed ? false
+            : (try? await store.statusForAuthorizationRequest(toShare: writeTypes, read: readTypes)) == .shouldRequest
+        guard HealthConnectionPolicy.asksAgain(
+            inForeground: UIApplication.shared.applicationState == .active,
+            typeListChanged: changed,
+            healthReportsUndecided: undecided,
+            askedThisLaunch: askedForUndecidedTypes) else { return }
+        askedForUndecidedTypes = true
         do {
             try await store.requestAuthorization(toShare: writeTypes, read: readTypes)
             persistAuthorizationTypeSignature()
@@ -212,73 +227,61 @@ final class HealthKitBridge: ObservableObject {
         }
     }
 
+    /// Toggle one write-back kind. Turning a kind on asks for any newly required permission (e.g. steps)
+    /// and schedules a write-back pass; turning it off stops future writes while leaving existing Health
+    /// entries intact.
+    func setWriteKind(_ kind: HealthWriteKind, on: Bool) async {
+        kind.set(on)
+        objectWillChange.send()
+        guard on, auth == .authorized else { return }
+        await requestNewAuthorizationTypesIfNeeded()
+        _ = await writeBackAfterNewData()
+    }
+
+    /// The share status of every write type, read off the main actor: each is a synchronous round trip to healthd.
+    private func writeStatuses() async -> (granted: Bool, pending: Bool, everyUndecided: Bool) {
+        let store = self.store, types = writeTypes
+        return await Task.detached(priority: .userInitiated) {
+            let statuses = types.map { store.authorizationStatus(for: $0) }
+            return (statuses.contains(.sharingAuthorized), statuses.contains(.notDetermined),
+                    statuses.allSatisfy { $0 == .notDetermined })
+        }.value
+    }
+
     /// Request read + write permission. HealthKit never reveals whether *read* was granted, so we
-    /// treat a successful request as `.authorized` and let queries return empty if the user declined.
+    /// treat a successful request as `.authorized` once the wearer actually answered the sheet.
     func requestAuthorization() async {
         guard HKHealthStore.isHealthDataAvailable() else { auth = .unavailable; return }
-        // A free-signed build (no `com.apple.developer.healthkit` entitlement) can NEVER reach Health:
-        // `requestAuthorization` either throws "Missing application-identifier"/"missing entitlement"
-        // or returns without ever presenting the sheet and leaves every type `.notDetermined`. Either
-        // way the honest answer is "this build can't use Apple Health directly", NOT "you denied it" —
-        // so never fall through to `.denied` (which tells the user to fix it in Settings, where the app
-        // can never appear). Detect via the embedded provisioning profile up front (#348).
         guard HealthKitBridge.hasHealthKitEntitlement else { auth = .entitlementMissing; return }
         do {
             try await store.requestAuthorization(toShare: writeTypes, read: readTypes)
-            // The entitlement is present (the guard above proved it via the embedded profile, or there's
-            // no profile = App Store build), so a successful request means the bridge is usable. We do
-            // NOT reclassify to `.entitlementMissing` off the post-request `.notDetermined` heuristic
-            // here: on a genuinely-entitled build the user could grant only reads (writes stay
-            // `.notDetermined`) or dismiss the share sheet, and that must stay `.authorized` with the
-            // normal Settings guidance — never the file-import reroute. The provisioning-profile check is
-            // the authoritative signal; the `.notDetermined` fallback only matters when that check can't
-            // run, which on iOS means an App Store build that by definition has the entitlement.
+            // A request that decided nothing at all means no sheet was answered, so the page keeps
+            // offering the connection instead of claiming it (`HealthConnectionPolicy`).
+            guard HealthConnectionPolicy.requestConnects(everyWriteUndecided: await writeStatuses().everyUndecided)
+            else { auth = .unknown; return }
+            askedForUndecidedTypes = true
             auth = .authorized
             // Record the current read and share sets — see `requestNewAuthorizationTypesIfNeeded`.
             persistAuthorizationTypeSignature()
         } catch {
-            // A thrown error here is on a build that carries the entitlement (guarded above), so it's a
-            // genuine denial / request failure — keep the normal `.denied` "enable in Settings" path,
-            // never the entitlement-missing reroute.
             auth = .denied
         }
-        // First successful grant in this process: arm the live HealthKit stream so a watch-only user
-        // gets continuous ingestion (new SDNN/RHR/sleep/etc. land within the hour) instead of only on
-        // app foreground. Guarded inside enableLiveDelivery on auth == .authorized, so the .denied path
-        // above is a no-op.
         enableLiveDelivery()
     }
 
-    /// Resume a prior grant on launch without re-prompting. `auth` is a fresh `.unknown` every
-    /// process (the bridge isn't persisted), so a user who already enabled Apple Health would
-    /// otherwise have to re-tap "Enable" each session before the scenePhase sync runs. HealthKit
-    /// never reveals *read* status, but *write*/share status is observable — if the user already
-    /// authorized all of our write types, treat the bridge as `.authorized`. This only reads
-    /// status, so no system permission sheet is shown.
+    /// Resume a prior grant on launch without re-prompting.
     func refreshAuthIfPreviouslyGranted() {
         guard auth == .unknown, HKHealthStore.isHealthDataAvailable() else { return }
-        // Share authorization is per type. Resume when at least one write type is granted so a person
-        // who intentionally declined (for example) workouts still gets sleep/vitals exported after a
-        // relaunch. Requiring every legacy type made partial grants look wholly disconnected.
-        let granted = writeTypes.contains { store.authorizationStatus(for: $0) == .sharingAuthorized }
-        if granted {
+        let statuses = writeTypes.map { store.authorizationStatus(for: $0) }
+        let anyWriteGranted = statuses.contains(.sharingAuthorized)
+        let everyWriteUndecided = statuses.allSatisfy { $0 == .notDetermined }
+        let askedBefore = UserDefaults.standard.string(forKey: Self.readTypeSignatureKey) != nil
+        if HealthConnectionPolicy.resumes(anyWriteGranted: anyWriteGranted,
+                                          everyWriteUndecided: everyWriteUndecided,
+                                          askedBefore: askedBefore) {
             auth = .authorized
-            // A returning user who already granted access should get the live stream re-armed for this
-            // process. enableLiveDelivery is idempotent (HealthKit dedups observers + background
-            // delivery per type), so calling it here as well as after a fresh requestAuthorization is safe.
             enableLiveDelivery()
-            // The high-res write-back added share types (HR stream, workouts, energy/distance) that a
-            // pre-update grant has as `.notDetermined`. Re-request once: HealthKit shows a single sheet
-            // listing ONLY the new types, and each write feature independently guards on its own type's
-            // share status, so declining any checkbox just skips that feature.
-            // Raw request, NOT requestAuthorization(): that method reclassifies a thrown error as
-            // `.denied`, which must never demote a bridge that just resumed a valid legacy grant.
-            //
-            // FOREGROUND only, for the same reason `requestNewAuthorizationTypesIfNeeded` is: this resume is now
-            // also called from the offload write-back (#1021), which runs in processes that were never
-            // foregrounded. Asking there would spend the one request we get where no sheet can be
-            // presented. The status read above is unaffected, so a legacy grant still resumes.
-            let newTypesPending = writeTypes.contains { store.authorizationStatus(for: $0) == .notDetermined }
+            let newTypesPending = statuses.contains(.notDetermined)
             if newTypesPending, UIApplication.shared.applicationState == .active {
                 Task { try? await store.requestAuthorization(toShare: writeTypes, read: readTypes) }
             }
@@ -545,12 +548,13 @@ final class HealthKitBridge: ObservableObject {
         // wins the message, but recording it here is what keeps steps covered if that early return is
         // ever removed: the general guard then catches it instead of it silently losing its protection.
         note(stepsReadOk, "stepCount")
-        // A failed query is not an empty step history. Stop before upserting AppleDaily: its conflict
-        // update replaces the stored count with nil when another Health metric populated that day.
-        // The next foreground or observer sync can retry without losing the last good reading.
+        // A failed query is not an empty step history. Hold the read upsert, but still write back the
+        // strap's own data so a failed read never stops writing (#47d2cb4e).
         guard stepsReadOk != .failed else {
             lastSyncDays = 0
             lastError = String(localized: "Apple Health sync failed: \(String(localized: "Steps"))")
+            writeBackFollowsFailedRead = true
+            _ = try? await writeBack(whoopStore: store)
             return false
         }
         let activeEnergyBurnedRead = await collect(.activeEnergyBurned, unit: .kilocalorie(), start: start, end: end, op: .cumulativeSum) { day, v in
@@ -617,6 +621,8 @@ final class HealthKitBridge: ObservableObject {
         guard failedReads.isEmpty else {
             lastSyncDays = 0
             lastError = String(localized: "Apple Health sync failed: \(failedReads.joined(separator: ", "))")
+            writeBackFollowsFailedRead = true
+            _ = try? await writeBack(whoopStore: store)
             return false
         }
 
@@ -744,6 +750,7 @@ final class HealthKitBridge: ObservableObject {
                 }
             }
             try await writeBack(whoopStore: store)
+            writeBackFollowsFailedRead = false
             lastSync = Date()
             // Record the window alongside the time: an observer wake may only stand down for a sync that
             // actually covered ITS days (see `observerCoalesceWindow`). Set on the success path only.
@@ -798,9 +805,11 @@ final class HealthKitBridge: ObservableObject {
         guard let store = await repo.storeHandle() else { return false }
         do {
             try await writeBack(whoopStore: store)
-            lastError = nil
+            if !writeBackFollowsFailedRead { lastError = nil }
+            writeBackFollowsFailedRead = false
             return true
         } catch {
+            writeBackFollowsFailedRead = false
             lastError = String(localized: "Apple Health sync failed: \(error.localizedDescription)")
             return false
         }
@@ -842,8 +851,16 @@ final class HealthKitBridge: ObservableObject {
         // Sleep sessions drive both the sleep write and the vitals' wake-time stamps: computed
         // sessions (deviceId + "-noop") first, imported rows override on startTs collision — the
         // same source precedence as the dailies union below and IntelligenceEngine's sleep reads.
-        let computedSleeps = (try? await whoopStore.sleepSessions(deviceId: computedDeviceId, from: fromTs, to: nowTs, limit: 200)) ?? []
-        let importedSleeps = (try? await whoopStore.sleepSessions(deviceId: noopDeviceId, from: fromTs, to: nowTs, limit: 200)) ?? []
+        //
+        // Read a day WIDER than the window this pass owns (#54). A night the detector split on a
+        // mid-night wake is exported as ONE entry keyed by its FIRST fragment's start, and the lower
+        // bound moves with the clock: a pass that ran while it sat between two fragments of one night
+        // read the second half alone, planned it as a night of its own under its own key, and wrote a
+        // second copy of that half into Health beside the whole night already there. Reading the night
+        // whole stops the second copy; `writeSleep` then writes only the entries this window owns.
+        let sleepReadFrom = max(0, fromTs - HealthWriteback.sleepReadLeadSeconds)
+        let computedSleeps = (try? await whoopStore.sleepSessions(deviceId: computedDeviceId, from: sleepReadFrom, to: nowTs, limit: 200)) ?? []
+        let importedSleeps = (try? await whoopStore.sleepSessions(deviceId: noopDeviceId, from: sleepReadFrom, to: nowTs, limit: 200)) ?? []
         var sleepsByStart: [Int: CachedSleepSession] = [:]
         for s in computedSleeps { sleepsByStart[s.startTs] = s }
         for s in importedSleeps { sleepsByStart[s.startTs] = s }
@@ -872,11 +889,72 @@ final class HealthKitBridge: ObservableObject {
         // the HR path uses), then the normal writes re-add them under the new keys. Runs once,
         // gated by a UserDefaults flag, BEFORE the new-key writes so nothing is lost.
         await attempt { try await migrateStrandedHealthRecords(fromTs: fromTs, nowTs: nowTs) }
-        await attempt { try await writeVitals(whoopStore: whoopStore, days: days, sessions: sessions, holdingDays: openDays) }
-        await attempt { try await writeSleep(sessions: sessions) }
-        await attempt { try await writeHeartRate(fromTs: fromTs, nowTs: nowTs) }
-        await attempt { try await writeWorkouts(whoopStore: whoopStore, fromTs: fromTs, toTs: nowTs) }
+        if HealthWriteKind.vitals.isOn() {
+            await attempt { try await writeVitals(whoopStore: whoopStore, days: days, sessions: sessions, holdingDays: openDays) }
+        }
+        if HealthWriteKind.sleep.isOn() {
+            await attempt { try await writeSleep(sessions: sessions, fromTs: fromTs, toTs: nowTs) }
+        }
+        if HealthWriteKind.heartRate.isOn() {
+            await attempt { try await writeHeartRate(fromTs: fromTs, nowTs: nowTs) }
+        }
+        if HealthWriteKind.steps.isOn() {
+            await attempt { try await writeSteps(whoopStore: whoopStore, fromTs: fromTs, nowTs: nowTs) }
+        }
+        if HealthWriteKind.workouts.isOn() {
+            await attempt { try await writeWorkouts(whoopStore: whoopStore, fromTs: fromTs, toTs: nowTs) }
+        }
         if let firstError { throw firstError }
+    }
+
+    /// Local day → the witness its strap steps were last written under (`StrapStepExport.Day.witness`).
+    private static let stepsWrittenKey = "health.stepsWritten.v1"
+
+    /// Write the strap's counted steps as five-minute samples (`StrapStepExport`). Only a day whose strap data
+    /// changed is written again. Every step read in this file skips NOOP's own samples (`notNoopAuthored`),
+    /// so they never come back as phone steps.
+    private func writeSteps(whoopStore: WhoopStore, fromTs: Int, nowTs: Int) async throws {
+        guard let type = HKQuantityType.quantityType(forIdentifier: .stepCount),
+              store.authorizationStatus(for: type) == .sharingAuthorized else { return }
+        let written = UserDefaults.standard.dictionary(forKey: Self.stepsWrittenKey) as? [String: String] ?? [:]
+        let days = try await StrapStepExport.changedDays(
+            store: whoopStore,
+            deviceId: noopDeviceId,
+            ticksPerStep: ProfileStore.persistedStepTicksPerStep,
+            fromTs: fromTs,
+            nowTs: nowTs,
+            written: written
+        )
+        let oldest = Self.dayString(Date(timeIntervalSince1970: TimeInterval(fromTs)))
+        var record = written.filter { $0.key >= oldest }
+        for day in days {
+            let samples = day.slots.map { slot in
+                HKQuantitySample(
+                    type: type,
+                    quantity: .init(unit: .count(), doubleValue: Double(slot.steps)),
+                    start: Date(timeIntervalSince1970: TimeInterval(slot.startTs)),
+                    end: Date(timeIntervalSince1970: TimeInterval(slot.startTs + StrapStepExport.slotSeconds)),
+                    metadata: [
+                        HKMetadataKeyExternalUUID: HealthWriteback.appleHealthStepsKey(startTs: slot.startTs),
+                        HKMetadataKeyAlgorithmVersion: NSNumber(value: 1),
+                    ]
+                )
+            }
+            let dayPred = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                HKQuery.predicateForObjects(from: HKSource.default()),
+                HKQuery.predicateForSamples(
+                    withStart: Date(timeIntervalSince1970: TimeInterval(day.startTs)),
+                    end: Date(timeIntervalSince1970: TimeInterval(day.endTs)),
+                    options: [.strictStartDate]
+                ),
+            ])
+            _ = try? await store.deleteObjects(of: type, predicate: dayPred)
+            if !samples.isEmpty {
+                try await store.save(samples)
+            }
+            record[day.day] = day.witness
+            UserDefaults.standard.set(record, forKey: Self.stepsWrittenKey)
+        }
     }
 
     /// UserDefaults key for the #1503 stranded-records sweep completion set. Stores the set of
@@ -1074,7 +1152,7 @@ final class HealthKitBridge: ObservableObject {
     /// one; delete-then-write scoped to our own `HKSource`, like the vitals. The key carries NO
     /// device-id segment (#1503): the active strap id is not durable, and embedding it stranded
     /// every prior record as unreachable duplicates after a re-pair.
-    private func writeSleep(sessions: [CachedSleepSession]) async throws {
+    private func writeSleep(sessions: [CachedSleepSession], fromTs: Int, toTs: Int) async throws {
         guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return }
         let blocks = sessions.map { SleepStageTotals.NightBlock(start: $0.effectiveStartTs, end: $0.endTs) }
@@ -1086,12 +1164,16 @@ final class HealthKitBridge: ObservableObject {
                                  endTs: s.endTs, stagesJSON: s.stagesJSON)
                 }
             }
+        // Only the nights this window OWNS are written (#54); every night's keys are claimed either way,
+        // so the delete pass below clears any legacy per-fragment sample. Sessions were read a day wider
+        // (`sleepReadLeadSeconds`) so a bridged night is never planned from half of itself.
+        let owned = HealthWriteback.sleepEntriesOwned(HealthWriteback.mergedSleepPlan(groups: groups),
+                                                      fromTs: fromTs, toTs: toTs)
         var samples: [HKCategorySample] = []
-        var keys: [String] = []
-        for entry in HealthWriteback.mergedSleepPlan(groups: groups) {
+        let keys = owned.claimedKeys
+        for entry in owned.write {
             let key = HealthWriteback.appleHealthSleepKey(startTs: entry.keyStartTs)
             let meta = [HKMetadataKeyExternalUUID: key]
-            keys.append(contentsOf: entry.allKeyStartTs.map { HealthWriteback.appleHealthSleepKey(startTs: $0) })
             samples.append(HKCategorySample(type: type, value: HKCategoryValueSleepAnalysis.inBed.rawValue,
                                             start: Date(timeIntervalSince1970: TimeInterval(entry.spanStart)),
                                             end: Date(timeIntervalSince1970: TimeInterval(entry.spanEnd)),
@@ -1307,12 +1389,31 @@ final class HealthKitBridge: ObservableObject {
             let start = Date(timeIntervalSince1970: TimeInterval(row.startTs))
             let end = Date(timeIntervalSince1970: TimeInterval(row.endTs))
             guard end > start else { continue }
+            let route = RouteStore.loadWithPoints(startTs: row.startTs, sport: row.sport)
+            let hasRoute = !(route?.points?.isEmpty ?? true)
+            let location = WorkoutCatalog.healthLocation(sportNamed: row.sport, hasRoute: hasRoute)
             let config = HKWorkoutConfiguration()
             config.activityType = Self.activityType(forSport: row.sport)
+            config.locationType = switch location.environment {
+            case .indoor: .indoor
+            case .outdoor: .outdoor
+            case .either: .unknown
+            }
+            if let swim = location.swim {
+                config.swimmingLocationType = swim == .pool ? .pool : .openWater
+            }
             let builder = HKWorkoutBuilder(healthStore: store, configuration: config, device: .local())
             do {
                 try await builder.beginCollection(at: start)
-                try await builder.addMetadata([HKMetadataKeyExternalUUID: key(row)])
+                var workoutMetadata: [String: Any] = [HKMetadataKeyExternalUUID: key(row)]
+                if let indoor = location.isIndoor {
+                    workoutMetadata[HKMetadataKeyIndoorWorkout] = NSNumber(value: indoor)
+                }
+                if let swim = location.swim {
+                    let swimType: HKWorkoutSwimmingLocationType = swim == .pool ? .pool : .openWater
+                    workoutMetadata[HKMetadataKeySwimmingLocationType] = NSNumber(value: swimType.rawValue)
+                }
+                try await builder.addMetadata(workoutMetadata)
                 var extras: [HKSample] = []
                 if let kcal = row.energyKcal, kcal > 0,
                    let t = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
@@ -1337,7 +1438,7 @@ final class HealthKitBridge: ObservableObject {
                 if let workout,
                    Self.distanceTypeId(forSport: row.sport) != nil,
                    store.authorizationStatus(for: HKSeriesType.workoutRoute()) == .sharingAuthorized,
-                   let route = RouteStore.loadWithPoints(startTs: row.startTs, sport: row.sport),
+                   let route,
                    !route.polyline.isEmpty,
                    route.hasExportableMeasurements,
                    let points = route.points {
@@ -1370,37 +1471,38 @@ final class HealthKitBridge: ObservableObject {
     private static func activityType(forSport sport: String) -> HKWorkoutActivityType {
         if sport == LiftingImporter.sport { return .traditionalStrengthTraining }
         switch sport.lowercased() {
-        case "running":       return .running
-        case "walking":       return .walking
-        case "hiking":        return .hiking
-        case "cycling":       return .cycling
-        case "hiit":          return .highIntensityIntervalTraining
-        case "core training": return .coreTraining
-        case "yoga":          return .yoga
-        case "pilates":       return .pilates
-        case "rowing":        return .rowing
-        case "elliptical":    return .elliptical
-        case "stairs":        return .stairClimbing
-        case "jump rope":     return .jumpRope
-        case "boxing":        return .boxing
-        case "basketball":    return .basketball
-        case "soccer":        return .soccer
-        case "football":      return .americanFootball
-        case "baseball":      return .baseball
-        case "badminton":     return .badminton
-        case "tennis":        return .tennis
-        case "table tennis":  return .tableTennis
-        case "volleyball":    return .volleyball
-        case "squash":        return .squash
-        case "martial arts":  return .martialArts
-        case "dancing":       return .dance
-        case "golf":          return .golf
-        case "climbing":      return .climbing
-        case "skiing":        return .downhillSkiing
-        case "snowboarding":  return .snowboarding
-        case "swimming":      return .swimming
-        case "surfing":       return .surfingSports
-        case "paddling":      return .paddleSports
+        case "running", "treadmill run":         return .running
+        case "walking", "treadmill walk", "nordic walking", "rucking": return .walking
+        case "hiking":                           return .hiking
+        case "cycling", "indoor cycle", "mountain biking", "spinning": return .cycling
+        case "strength", "bodybuilding", "weightlifting", "powerlifting": return .traditionalStrengthTraining
+        case "hiit":                             return .highIntensityIntervalTraining
+        case "core training":                    return .coreTraining
+        case "yoga":                             return .yoga
+        case "pilates":                          return .pilates
+        case "rowing", "row machine":            return .rowing
+        case "elliptical":                       return .elliptical
+        case "stairs", "stair climber":          return .stairClimbing
+        case "jump rope":                        return .jumpRope
+        case "boxing":                           return .boxing
+        case "basketball":                       return .basketball
+        case "soccer":                           return .soccer
+        case "football", "american football":    return .americanFootball
+        case "baseball":                         return .baseball
+        case "badminton":                        return .badminton
+        case "tennis":                           return .tennis
+        case "table tennis":                     return .tableTennis
+        case "volleyball":                       return .volleyball
+        case "squash":                           return .squash
+        case "martial arts":                     return .martialArts
+        case "dancing":                          return .dance
+        case "golf":                             return .golf
+        case "climbing":                         return .climbing
+        case "skiing":                           return .downhillSkiing
+        case "snowboarding":                     return .snowboarding
+        case "swimming", "pool swim", "open-water swim": return .swimming
+        case "surfing":                          return .surfingSports
+        case "paddling":                         return .paddleSports
         default:              return .other
         }
     }

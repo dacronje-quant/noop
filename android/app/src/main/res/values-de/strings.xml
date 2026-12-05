@@ -2876,4 +2876,13 @@
     <string name="raw_diag_ecg_probe_running">Auf diesem Strap läuft möglicherweise noch eine Aufzeichnung. Das Ergebnis steht im Strap-Log.</string>
     <string name="today_customize_live_session_availability">Erscheint heute, wenn Live Sessions in den Einstellungen aktiviert sind oder eine Session aktiv ist.</string>
     <string name="l10n_app_changelog_today_your_way_heart_rate_any_5e1308b3">Today nach Ihren Wünschen, Herzfrequenz für jede App und Italienisch</string>
+    <string name="health_connect_type_sleep">Schlaf</string>
+    <string name="health_connect_type_heart_rate">Herzfrequenz</string>
+    <string name="health_connect_type_workouts">Workouts</string>
+    <string name="health_connect_type_weight">Gewicht</string>
+    <string name="health_connect_type_steps">Schritte</string>
+    <string name="health_connect_write_vitals">Nachtwerte</string>
+    <string name="health_connect_write_vitals_detail">Ruhepuls, Herzfrequenzvariabilität, Blutsauerstoff und Atemfrequenz</string>
+    <string name="health_connect_write_steps_note">Der Strap schätzt Schritte nur aus der Bewegung deines Handgelenks. Die Zahl weicht meistens deutlich ab. Gezählt wird beim WHOOP 5.0 und MG. Der WHOOP 4.0 hat keinen Schrittzähler, dort wird nichts geschrieben. Wir empfehlen das nicht, vor allem nicht, wenn dein Handy oder deine Uhr schon Schritte zählt.</string>
+    <string name="health_connect_write_stays">Wenn du etwas ausschaltest, kommen keine neuen Einträge dazu. Was schon in Health Connect steht, bleibt dort.</string>
 </resources>
