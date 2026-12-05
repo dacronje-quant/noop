@@ -16,6 +16,11 @@ NOOP builds on prior community reverse-engineering and interoperability work:
 - **`b-nnett/goose`** — the WHOOP 5.0 BLE reverse-engineering (service UUID family
   `fd4b0001-…`, CRC16-Modbus header, CLIENT_HELLO, and the "puffin" packet types)
   that NOOP's `DeviceFamily` Whoop-5 path and `whoop5_protocol.json` are ported from.
+- **`DX23876/noop_forge`** — WHOOP 5.0 / MG BLE and protocol reliability fixes
+  (GET_HELLO strap serial decode, one-shot buzz without `RUN_ALARM`, startup zero-HR
+  filtering, scalar config read-back validation, 5/MG heart-rate sharing / standard
+  HR service controls, and Android dropped alarm write reconciliation). Licensed
+  under PolyForm Noncommercial 1.0.0; see `NOTICE`.
 
 ## Xiaomi Smart Band (Mi Band) import
 - **`artyomxx/xiaomi-band-ios-export`** — documented the Mi Fitness iOS app's on-device

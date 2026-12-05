@@ -96,6 +96,18 @@ enum DebugDataDiagnostics {
         // registry in hand. Tracked with the same follow-up.
         let syncSec = d.double(forKey: "lastSyncedAt")
         lines.append("Last sync:   \(syncSec > 0 ? relTime(Date().timeIntervalSince1970 - syncSec) : "never")")
+        // Whether the strap broadcasts its heart rate to anything in range — the single most expensive
+        // thing it can be doing, and until 2026-11-15 an exported log said nothing about it at all. One
+        // wearer's three-day battery took two hours to explain from raw firmware passthrough lines
+        // ("BLE: HR adv update skipped") because this line did not exist. Prefs-only like its neighbours,
+        // and UNKNOWN until the strap has actually been asked: the whole failure mode is an app that
+        // believes sharing is off, so its belief is the one thing that must not be printed here.
+        let sharingReadAt = d.double(forKey: BLEManager.lastSharingReadAtKey)
+        lines.append(StrapSharing.headerLine(
+            stateOn: StrapSharing.lastKnownState(
+                storedOn: d.object(forKey: BLEManager.lastSharingStateKey) as? Bool,
+                readAtEpochSeconds: sharingReadAt),
+            age: sharingReadAt > 0 ? relTime(Date().timeIntervalSince1970 - sharingReadAt) : nil))
         // #57: write-health. "Last sync" fires even on an empty/failed offload, so distinguish "rows
 
         // actually landed" from "an offload STALLED on a persist failure" (history won't persist — usually a

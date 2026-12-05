@@ -207,6 +207,33 @@ public final class FrameRouter {
                                 + "frame=\(Self.fullFrameHex(frame))",
                              domain: .connection)
             }
+            // Opcode 14 on a 5/MG: whether that family serves the opcode AT ALL is the open question, so a
+            // reply is worth a line. It is not a verdict about the service state — that is the strap's own
+            // `BLE_HR_PROFILE_ENABLED`/`DISABLED` event, handled with the other events below. Same
+            // discipline as the 4.0 branch underneath, which also refuses to read an effect out of an ack.
+            if family == .whoop5, let cmd = parsed.cmdName, cmd.hasPrefix("TOGGLE_GENERIC_HR_PROFILE") {
+                let r = Self.commandResultByte(in: frame, family: family)
+                let rhex = r.map { String(format: "0x%02x", UInt8(truncatingIfNeeded: $0)) } ?? "none"
+                // JUDGE the result, don't print it and then claim support anyway. The 5/MG CommandResult
+                // table is the one the reboot ack above reads: 1 SUCCESS, 2 PENDING, 0 FAILURE,
+                // 3 UNSUPPORTED. Only 3 answers "this family does not serve the opcode"; 0 means served and
+                // refused; 1/2 mean accepted. An earlier draft said "the opcode is served" for EVERY reply,
+                // so a strap answering UNSUPPORTED — the exact shape a real MG gave for haptics opcode 79 —
+                // would have been reported as supporting it, with that being the one question this line
+                // exists to answer.
+                let verdict: String
+                switch r {
+                case 1, 2: verdict = "accepted, so this family serves the opcode"
+                case 0: verdict = "served but REFUSED"
+                case 3: verdict = "UNSUPPORTED on this family"
+                case nil: verdict = "no result byte, which says nothing about support"
+                default: verdict = "a result outside the CommandResult table, meaning unmapped"
+                }
+                state.append(log: "Broadcast HR: the 5/MG answered TOGGLE_GENERIC_HR_PROFILE(14) "
+                             + "resultByte=\(rhex) (\(verdict)); the effect is still the "
+                             + "\(GenericHrProfileGate.enabledEvent)/\(GenericHrProfileGate.disabledEvent) "
+                             + "event, not this reply frame=\(Self.fullFrameHex(frame))")
+            }
             if family == .whoop4, let cmd = parsed.cmdName {
                 if cmd.hasPrefix("TOGGLE_GENERIC_HR_PROFILE") {
                     // #2400: this is evidence that the strap answered opcode 14, not a read-back of the
@@ -467,6 +494,19 @@ public final class FrameRouter {
                 // (BLEManager also sets bonded=true when the confirmed write succeeds.)
                 if ev.hasPrefix("BLE_BONDED") {
                     state.bonded = true
+                }
+                // The ONLY outcome worth reporting for TOGGLE_GENERIC_HR_PROFILE(14): the strap states the
+                // resulting state of its standard heart-rate service itself. Always on, not gated behind a
+                // test mode — a strap that holds this service off delivers no live heart rate at all, and
+                // this line plus the `Previously Saved HRS State` boot line are the only two places that
+                // say so. It costs nothing when nothing happens, which is the rare-event rule.
+                // `replayedOffload: false` is a FACT here, not an assumption: the backfill drain does not
+                // route through `handle(frame:)` at all, which is the same reason the BATTERY_LEVEL flag
+                // below needs no freshness gate. The parameter is passed anyway so this reads as the twin
+                // of the Android line, which does see replayed events and must pass its own flag.
+                if let hrProfileOn = GenericHrProfileGate.liveStateFromEvent(ev, replayedOffload: false) {
+                    state.append(log: "Strap: standard heart-rate service is now "
+                                 + (hrProfileOn ? "ON" : "OFF") + " (strap event \(ev))")
                 }
                 // BATTERY_LEVEL events carry the only charging flag the strap reports (wire
                 // observation: u8 bit0, ~every 8 min on captured links). Flag only — battery %
