@@ -1,51 +1,34 @@
-# AGENTS.md — working on NOOP
+# AGENTS.md — working on personal NOOP
 
-Guidance for anyone (human or AI agent) submitting a pull request. This is the high-signal map;
-[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) is the full guide (BLE safety contract, design-system
-rules, add-a-metric/screen/command recipes), [`docs/BUILD.md`](docs/BUILD.md) covers signing/pairing,
-[`docs/IOS.md`](docs/IOS.md) covers the iOS target, and [`docs/SCOPE.md`](docs/SCOPE.md) names the
-specific WHOOP-app features that stay out of scope (and their local equivalents). Read this first;
-follow the links for depth.
+This English-only personal build targets Android phones, iPhone, and Mac. It connects to WHOOP 4.0
+and 5.0/MG over Bluetooth, stores history in local SQLite, and computes metrics on the device.
+Keep the Apple Health and Health Connect integrations, the iPhone widgets and Live Activities, and
+compatibility with existing databases and backups. Apple Watch targets and Oura integrations are
+outside the product scope.
 
-## What NOOP is (and the hard scope limits)
+Use the [contributing guide](docs/CONTRIBUTING.md) for BLE safety and design rules, the
+[build guide](docs/BUILD.md) for toolchains, the [iPhone guide](docs/IOS.md) for signing, and
+the [scope guide](docs/SCOPE.md) for interoperability and privacy boundaries.
 
-NOOP is an **offline-by-default, on-device** companion app for WHOOP 4.0 and 5.0/MG straps (with
-**experimental** Oura support in the tree — gated behind `ExperimentalBrand`, not a shipped supported
-strap). It pairs over Bluetooth, stores everything in on-device SQLite, and computes recovery / strain
-/ HRV / sleep locally. There is **no NOOP-operated server, no account, no cloud dependency, no
-telemetry**, and the project stays **anonymous** (iOS/Android ship build-from-source / sideload, not
-via the App Store). Issue #1314 permits one narrow exception: a default-off Experimental client may
-export data one way to an HTTP(S) endpoint the user owns and configures. It must remain outside strap
-sync, never read data back, and ship no receiver or hosted service in this repository.
-
-These are hard constraints, not preferences. A PR is out of scope if it:
-- adds a server, account, cloud dependency, or sends data off-device without the explicit user export
-  boundary in [`docs/SCOPE.md`](docs/SCOPE.md) (including #1314's one-way self-hosted push);
-- adds analytics/telemetry/crash-reporting that phones home;
-- adds WHOOP firmware, decompiled app code, logos/assets, or any DRM circumvention. NOOP is
-  **clean-room interoperability** with hardware the user owns — keep it that way. (That bars
-  *implementations* and literals, not every fact learned from one: a protocol offset may be
-  re-derived with attribution as an unvalidated candidate — see the "facts vs code" bullet in
-  [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) before telling a contributor no.)
-
-Licensing: by opening a PR you agree your contribution is under the repo's
-[PolyForm Noncommercial 1.0.0](LICENSE) license.
+NOOP has no server, accounts, telemetry, or cloud dependency. Keep optional network features under
+explicit user control. Android's default-off self-hosted export sends data one way to the user's
+endpoint and stays outside strap sync. Use clean-room interoperability with hardware the user owns.
+Preserve existing licenses and attribution. Follow [LICENSE](LICENSE) for contributions.
 
 ## Architecture at a glance
 
 Core logic lives in **cross-platform Swift packages**; each platform is a thin app layer over them.
-The **macOS app is the reference implementation**; **Android is a full shipped app**; **iOS is a
-build-from-source target** folded into the same repo.
+The Mac app is the reference implementation. The Android and iPhone apps build from this same repository.
 
 | Layer | Path | What lives here |
 |---|---|---|
-| Protocol (pure) | `Packages/WhoopProtocol`, `Packages/OuraProtocol` | BLE frame parse, CRC, command/event/packet decode. **No CoreBluetooth.** Builds on Linux; also builds the `whoop-decode` CLI. |
+| Protocol (pure) | `Packages/WhoopProtocol`, `Packages/PolarProtocol` | BLE frame parse, CRC, command/event/packet decode. **No CoreBluetooth.** Builds on Linux; also builds the `whoop-decode` CLI. |
 | Storage | `Packages/WhoopStore` | GRDB/SQLite persistence: migrations, streams, caches. |
 | Analytics (pure) | `Packages/StrandAnalytics` | HRV / recovery / strain / sleep / correlation math. Database-free. |
 | Import | `Packages/StrandImport` | WHOOP CSV + Apple Health importers. |
 | Design system | `Packages/StrandDesign` | SwiftUI palette / components / charts. |
 | macOS + shared app | `Strand/` (scheme **Strand**, product `NOOP`, macOS 13+) | `BLE/` (CoreBluetooth), `Collect/`, `Data/` (Repository), `Screens/`, `App/` (`RootView`/`ContentView` = sidebar shell). Shared with iOS where a file isn't macOS-only. |
-| iOS-only app | `StrandiOS/` (scheme **NOOPiOS**, iOS 17+), `StrandiOSShared/`, `StrandiOSWidgets/`, `NOOPWatch*` | `StrandiOSApp` (@main), `RootTabView` (the iOS tab shell — no macOS analogue), iOS widgets, watch app. |
+| iOS-only app | `StrandiOS/` (scheme **NOOPiOS**, iOS 17+), `StrandiOSShared/`, `StrandiOSWidgets/` | `StrandiOSApp` (@main), `RootTabView` (the iOS tab shell — no macOS analogue), iOS widgets. |
 | Android app | `android/` (Kotlin, Compose, Room; flavors `Full`/`Demo`) | `com.noop.{ble,collect,data,ingest,analytics,protocol,ui,widget,…}` — mirrors the Swift layering with its own reimplementations. |
 
 `project.yml` is the **XcodeGen source of truth**; `Strand.xcodeproj/` is generated — never hand-edit
@@ -91,7 +74,7 @@ Swift. So:
 Versions are pinned by the repo — install these before the loops below:
 - **JDK 17** — Android + Gradle (`sourceCompatibility`/`jvmTarget` are 17 in `android/app/build.gradle.kts`).
   Gradle **8.7** is provisioned by `android/gradlew`; don't install a system Gradle.
-- **Android SDK** — `platform-tools`, `platforms;android-34`, `build-tools;34.0.0` (match `compileSdk` /
+- **Android SDK** — `platform-tools`, `platforms;android-35`, `build-tools;34.0.0` (match `compileSdk` /
   build-tools in `android/app/build.gradle.kts`). Point Gradle at it via `android/local.properties`
   (`sdk.dir=…`, gitignored) or `$ANDROID_HOME`.
 - **Swift toolchain ≥ 5.9** — the pure packages declare `swift-tools-version: 5.9`; a 6.x toolchain builds
@@ -109,9 +92,9 @@ Versions are pinned by the repo — install these before the loops below:
 ### Fast local loops
 ```bash
 # Swift packages (fastest; no Xcode, no strap):
-cd Packages/WhoopProtocol && swift build && swift test     # also OuraProtocol
+cd Packages/WhoopProtocol && swift build && swift test
 # Android JVM unit tests (run on Linux/macOS, no device):
-cd android && ./gradlew testFullDebugUnitTest              # add --tests "com.noop.…" to filter
+cd android && ./gradlew testFullDebugUnitTest --no-build-cache
 # After a branch switch, ALWAYS: --no-build-cache --rerun-tasks. Gradle can otherwise serve
 # generated sources (Room/KSP) from the previous branch and fail classes you never touched.
 cd android && ./gradlew compileFullDebugKotlin             # compile the whole app module
@@ -120,28 +103,25 @@ xcodegen generate && xcodebuild -project Strand.xcodeproj -scheme Strand \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-### What each CI job covers — and the gaps
-| Workflow | Covers | Runner | Default state |
-|---|---|---|---|
-| `swift-packages.yml` | TWO jobs. `test`: `swift test` over **`Packages/**`** (WhoopProtocol, WhoopStore, StrandAnalytics, StrandImport, StrandDesign, NoopLocalAccess). `tools`: `swift build` + `swift test` over **`Tools/SleepBench`, `Tools/SleepPSG`, `Tools/Backfill`** — Backfill has no test target, so it is build-only. Path-filtered to those directories. | macos-15 | **active** |
-| `app-build.yml` | Builds the **app targets** (`Strand` macOS + `NOOPiOS` iOS) **and runs `StrandTests`** on the macOS/`Strand` leg only — the iOS leg is compile-only. iOS leg needs **macos-26** (iOS 26 SDK / `glassEffect`). | macos-15 / macos-26 | **active** — auto-runs on PRs touching its paths (`Strand/**`, `StrandTests/**`, `StrandiOS*/**`, `NOOPWatch*/**`, `Packages/**`, `project.yml`). NO push trigger, so a direct commit to `main` needs a manual dispatch. |
-| `android.yml` | `assembleFullDebug` + `testFullDebugUnitTest` | ubuntu | **active**, path-filtered to `android/**` |
-| `source-hygiene.yml` | Doc comments that bind to nothing (`Tools/doc_comment_lint.py`) | ubuntu | **active** |
-| `i18n-coverage.yml` | Diff-scoped translation gate (`Tools/i18n_audit.py --ci`) | ubuntu | **active** |
-| `tools-python.yml` | `unittest discover` over `Tools/` and `Tools/linux-capture` | ubuntu | **active**, NO path filter. The core `Tools/` suites assert on product source (`test_home_i18n.py` reads `TodayScreen.kt`, `AppModel.swift`, the xcstrings catalogues), so no path list describes its inputs. Runs on every PR and every push to `main`. |
-| `tools-python-windows.yml` | The `Tools/linux-capture` tests a second time, under legacy Windows console encodings | windows | **active**, path-filtered to `Tools/linux-capture/**`. Those tests read nothing outside their own package, and the runner bills at twice a Linux minute. |
-| `prune-stale-branches.yml` | Deletes branches whose PR merged or closed unmerged | ubuntu | **active**, weekly + dispatch |
-| `fork-testing-build.yml` / `fork-release.yml` | Staging / release builds (apk + mac + ios) | — | on dispatch |
+### What CI covers
 
-**The trap:** `swift-packages` does **NOT** compile the app targets. App-target Swift under
-`Strand/`, `StrandiOS/`, `StrandiOSShared/`, `StrandiOSWidgets/` and the watch targets is validated by
-**`app-build.yml`**, which runs automatically on relevant PRs and runs `StrandTests` on its macOS leg.
-When changing app-target Swift, build locally with `xcodebuild … build` or verify that both Apple
-build checks passed on the current PR head. A green package suite alone is not app-build evidence.
-The workflow has no push trigger; a direct non-release commit to `main` needs an on-demand dispatch.
+| Workflow | Coverage | Trigger |
+| --- | --- | --- |
+| `swift-packages.yml` | Builds and tests the Swift packages on macOS, plus SleepBench and SleepPSG. Backfill builds. | Matching PRs and pushes to `main`, or manual dispatch |
+| `app-build.yml` | Universal Mac build and `StrandTests` on `macos-15`. iPhone Simulator build on `macos-26`. | Matching PRs to `main` or manual dispatch |
+| `android.yml` | Android Full Debug APK and JVM tests on Linux. | Matching PRs and pushes to `main` and matching pushes to `personal-main`, or manual dispatch |
+| `source-hygiene.yml` | Detached doc comments, protocol examples, and their source references. | PRs to `main` and pushes to `main` or `personal-main` |
+| `tools-python.yml` | Python discovery in `Tools/` and `Tools/linux-capture`, including product-source parity checks. | PRs to `main`, pushes to `main` or `personal-main`, or manual dispatch |
+| `tools-python-windows.yml` | Linux-capture Python tests under legacy Windows console encodings. | Matching PRs and pushes to `main`, or manual dispatch |
+| `parity-governance.yml` | Parity scanner and repository acceptance tests on Linux. | Matching PRs and pushes to `main`, daily, or manual dispatch |
+| `fork-testing-build.yml` | Packages test builds for Android, Mac, and iPhone. | Manual artifact build |
+
+The UI ships English only. Translation coverage is outside CI. Swift package jobs never compile the
+app targets. For app-target Swift changes, verify the Mac test step and iPhone build at the exact
+commit in `app-build.yml`. Repo checks on `personal-main` must finish successfully for every required job.
 
 ### Local walls (things that will *not* build where you expect)
-- **On Linux:** `WhoopProtocol` / `OuraProtocol` (pure) build & test with a bare toolchain. The
+- **On Linux:** `WhoopProtocol` / `PolarProtocol` (pure) build & test with a bare toolchain. The
   GRDB-linked packages need the snapshot-enabled SQLite build in [`docs/BUILD.md`](docs/BUILD.md) — with
   it, all four build AND test: `StrandAnalytics` (1523), `WhoopStore` (439), `StrandImport` (249) and
   `NoopLocalAccess` (9). Without those flags they fail with `sqlite3.h not found` (GRDB's CSQLite). `StrandDesign`
@@ -164,8 +144,7 @@ The workflow has no push trigger; a direct non-release commit to `main` needs an
   on writing: most of the curated set writes (toggle realtime HR, arm/cancel the alarm, start/stop raw
   data), and reversibility is the test. A new non-trivial command is **issue-first** — justify why it is
   reversible, confirmation-gate it, never send it automatically, and document its payload and its
-  on-device verification before any code. That is the bar `rebootStrap` (#166) and the Oura Test Centre
-  feature-mode write (#2105) were each held to. A write whose effect cannot be shown to reverse is
+  on-device verification before any code. That is the bar applied to `rebootStrap` (#166). A write whose effect cannot be shown to reverse is
   treated as destructive until proven otherwise. CRC-gate every inbound frame; keep the connection path
   stable; no hardcoded hex frame bytes in app code — protocol facts live in the decoders/schema.
 - **`didBond` is load-bearing well beyond the handshake — check every reader before you make a strap
@@ -207,7 +186,7 @@ The workflow has no push trigger; a direct non-release commit to `main` needs an
   product source, so ordinary feature merges moved the derived sets, the stored authority stopped
   reproducing, and nothing reported it until the 04:17 schedule failed against a commit that changed
   none of it; that needed hand repair twice in a day, and in between, a contributor running
-  `parity_ratchet.py --base upstream/main` got an error belonging to main rather than to their branch.
+  `parity_ratchet.py --base main` got an error belonging to main rather than to their branch.
   That half is now shut: the repository-acceptance suite, the one test in that workflow which is about
   PRODUCT source rather than about the scanner, runs on the unfiltered `tools-python` leg, and a guard
   in `test_core_tools_filter_covers_every_governance_tool_path` asserts it stays there. On the day it
@@ -266,8 +245,7 @@ The workflow has no push trigger; a direct non-release commit to `main` needs an
 
 - **One concern per PR.** Keep a protocol change, a schema migration, and a UI change separate.
 - **Use English for all repository-facing text:** PR titles and descriptions, commit messages,
-  issues, review comments, documentation, and code comments. App translations remain in their
-  intended target languages.
+  issues, review comments, documentation, code comments, and UI strings.
 - **Leave issue closure to maintainers.** Reference related issues neutrally with `Refs #N`.
   Avoid GitHub auto-closing keyword + issue references in commit messages, PR descriptions, and
   comments, including quoted text; maintainers decide when a report is resolved and its issue can
@@ -281,23 +259,6 @@ The workflow has no push trigger; a direct non-release commit to `main` needs an
   `android/app/build.gradle.kts` together; build numbers increment independently. The parts are
   counters, not decimals (`2.0.10` follows `2.0.9`).
 - **Voice:** docs/comments are neutral, third-person, project-voice. Keep upstream credits intact.
-- **Release-note credits use GitHub handles (#736).** In a release's contributor section, credit
-  **third-party** work by `@handle`, not by display name — a plain name is invisible to GitHub, so it
-  neither notifies the contributor nor links to their profile. A display name may accompany the handle,
-  but the handle is what makes the credit real: `Thanks to @tigercraft4 (Sleep/Health refactors),
-  @digitalerdude (workout backfill), …`.
-  - Credit both **merged PR authors** and the **issue reporters** whose reports drove a fix — a good bug
-    report with a strap log is often the harder half.
-  - **Only third-party contributors.** The maintainer's own handles (`@ryanbr` / `@Fanboynz`) are left
-    out: self-credit adds noise and self-mentions notify nobody.
-  - Collect the handles with **`Tools/release-contributors.sh <since-date|since-tag>`**, which lists every
-    third-party merged PR and every issue *closed as completed* in the range, plus a ready credit line,
-    with the maintainer's own handles and bot accounts filtered out. A tag argument is bounded at that
-    tag's exact instant, so the previous release's work is not re-credited. Writing *what* each person
-    contributed is still by hand — that's the judgement part; hunting logins is not. Its output is a work
-    list to prune, not a finished line: a reporter whose issue is not worth calling out in the notes can
-    be left to the closing "everyone who filed the reports behind these fixes". `Tools/release.sh` warns
-    when the notes it is about to publish credit no `@handle`.
+- **Branch scope:** validate and publish personal changes on `personal-main`. Get the owner's approval before fast-forwarding or pushing `main`.
 
-When in doubt, open an issue to coordinate first, and prefer the smallest change that's correct and
-covered by a test that runs without a strap.
+Prefer the smallest correct change with coverage that runs without a strap.

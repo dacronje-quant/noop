@@ -27,9 +27,8 @@ local SQLite — has no network layer at all: no phone-home, no analytics, no ac
 no login, no cloud sync, and no telemetry. Everything NOOP computes about you lives in a
 single SQLite file on your own device.
 
-**Offline does not mean the app has no internet permission or never makes a request.**
-Strap collection and local analytics work without a network connection. The update check is
-**on by default**; optional features can send data to destinations you configure.
+Strap collection and local analytics work offline. The AI Coach and self-hosted export can send
+data to destinations you configure.
 [§1.1](#11-network-paths-canonical-inventory) is the canonical inventory of network paths,
 their defaults, triggers and payloads.
 
@@ -54,9 +53,7 @@ these are features, not a count of individual requests or destinations.
 | Path / platforms | Default and trigger | What is sent | Destination |
 | --- | --- | --- | --- |
 | AI Coach / macOS, iOS, Android (§1.1a) | Unconfigured initially; requests after provider setup for chat, model refresh or enabled briefs | Provider authentication when required; conversation text; health summaries only with data consent; optional chart attachment on Apple/Gemini | Chosen provider or Custom server |
-| Oura history import / opt-in macOS, iOS build (§1.1b) | Compiled out by default; user starts authorization/import | OAuth credentials, authorization/refresh tokens and history query parameters; no existing NOOP health data | `cloud.ouraring.com`, `api.ouraring.com` |
-| Update check / macOS, iOS, Android (§1.1c) | Automatic check **on by default**, at most daily after onboarding/Terms; manual check on tap | Public release `GET`; no health data or app-added user/account identifier | `api.github.com` |
-| Self-hosted push / Android (§1.1d) | Experimental, **off by default**; configured export after offload/launch or on tap; explicit connection test | Bearer authentication; capability `GET`; versioned health batches with local installation/device IDs on export | User-owned HTTP(S) endpoint |
+| Self-hosted push / Android (§1.1b) | Experimental, **off by default**; configured export after offload/launch or on tap; explicit connection test | Bearer authentication; capability `GET`; versioned health batches with local installation/device IDs on export | User-owned HTTP(S) endpoint |
 
 **Platform services are a separate boundary.** Apple's workout route view uses `MKMapView`
 (`Strand/Screens/WorkoutDetailView.swift`), which can load map data for the displayed region.
@@ -64,15 +61,9 @@ The route overlay is built locally; that does not guarantee the map makes no net
 Opening a web link hands it to a browser; Apple Health/Health Connect and sideloaders have their
 own network and sharing settings. This inventory does not promise those services are offline.
 
-For ordinary strap collection without NOOP's direct HTTP requests: turn off **Check automatically**
-in Settings → About, leave the AI Coach and self-hosted push unconfigured, use a default build
-without the Oura cloud import, and do not tap the manual update check. This does not disable
-platform-service traffic such as the route map.
-
-Networking clients live in the app targets: `Strand/AI/`, `Strand/Oura/`, `Strand/System/UpdateChecker.swift`,
-and Android's `ai/`, `update/` and `push/` packages. The biometric pipeline and Swift packages under
-`Packages/` do not make runtime network requests; shared parsers such as `SseDeltas` only process
-already-received text. Android's Oura support is local BLE, with no equivalent to the cloud import.
+Leave AI Coach and self-hosted push unconfigured to collect strap data without NOOP's direct HTTP requests.
+The direct HTTP clients live in the app targets under `Strand/AI/` and Android's `ai/` and `push/`
+packages. The biometric pipeline and Swift packages process data locally.
 
 The package manifests reference dependency *download* URLs that Swift Package Manager
 resolves at build time, never at runtime:
@@ -114,72 +105,7 @@ The AI Coach sends requests directly to the provider you choose:
 Code: `Strand/AI/AICoach.swift`, `Strand/AI/AIProvider.swift`, `Strand/AI/Providers/`,
 `Strand/System/CoachBriefScheduler.swift`; Android `com.noop.ai` and `com.noop.ui.CoachViewModel`.
 
-### 1.1b The Oura history import (compiled out by default, bring your own OAuth app)
-
-The Oura history import pulls your own historical Oura data into NOOP over Oura's official
-API — a one-time, foreground backfill you trigger yourself, not an ongoing background sync
-(nothing runs on a timer, at launch, or in the background):
-
-- **Not in the binary unless you build it in.** Every file of the lane's network code
-  (`Strand/Oura/*.swift` and its Data Sources card) sits behind the `OURA_CLOUD_IMPORT`
-  compilation condition, which is **unset in every default build** — the release binaries
-  and any plain `xcodegen && xcodebuild` from a clean checkout contain **zero Oura network
-  code**, provably, at the byte level. The condition is set only by the untracked
-  `Strand/Oura/OuraSecrets.xcconfig` you create yourself from the example template, which
-  also carries your own Oura developer app's client ID/secret — so the code and the
-  credentials arrive in the same deliberate act. Then the import runs only when you tap
-  **"Import your Oura history"** in Data Sources. (Belt-and-braces, the runtime guard
-  remains too: absent/blank credentials disable the lane — `OuraCredentials.fromBundle`.)
-- **What is sent.** An OAuth authorization-code handshake — you sign into Oura's own
-  consent page (`cloud.ouraring.com`) through Apple's system `ASWebAuthenticationSession`,
-  not an in-app WebView NOOP controls — followed by bearer-token `GET` requests to
-  `api.ouraring.com/v2/usercollection/*` carrying only your access token and the
-  endpoint/date-range parameters needed to page through your history. No NOOP data rides
-  along with these requests beyond the token itself.
-- **What comes back.** Your own Oura data — sleep, readiness, activity, workouts, heart
-  rate, and the other endpoints your granted scopes cover — flowing **in**, once, to seed
-  your local database. Oura's own readiness/sleep scores are kept for reference only
-  (`ref_*`/`oura_*` metric keys); NOOP's own Charge/Effort/Rest are never derived from
-  them and are never sent anywhere.
-- **What is NOT sent.** None of your existing NOOP data — no WHOOP streams, no other
-  imports, no computed scores — ever leaves the device via this lane. It is inbound-only.
-- **Your app, your grant, revocable at Oura.** You register your own OAuth app at Oura's
-  developer portal; NOOP runs no server in between. Revoke access any time from your Oura
-  account settings, or tap **Forget Oura access** in NOOP, which signs out locally and
-  deletes the stored tokens plus every row this lane wrote — including the raw archive
-  (`ouraRaw` table, see `docs/DATA_MODEL.md`).
-- **Tokens in the Keychain, not a plist.** The access/refresh tokens are stored via
-  `OuraTokenStore` as a single Keychain item (`kSecAttrAccessibleAfterFirstUnlock`), the
-  same pattern as the AI Coach's API key (`AIKeyStore`) — never UserDefaults, never on
-  disk in the clear.
-
-If you never build the lane in, your binary cannot call `ouraring.com` — the code is not there.
-
-### 1.1c The update check
-
-NOOP is sideloaded on every platform — there is no App Store or Play Store to update it — so an install
-that is never told about a release simply runs an old build indefinitely. Two paths address that, and
-both read the **same** public endpoint: `https://api.github.com/repos/ryanbr/noop/releases/latest`.
-
-- **"Check for updates"** in Settings → About. Runs only when tapped. It has always existed;
-  it was previously undocumented here, which is why this section is new rather than merely amended.
-- **"Check automatically"**, beside it. At most once a day, after onboarding and the
-  Terms gate, NOOP reads that endpoint and — if a newer release exists — puts a row in the Updates
-  inbox. **On by default**, and switchable off, at which point it makes no request at all.
-
-What is sent: an unauthenticated `GET` of a public URL, with normal HTTP headers but no app-added
-user/account identifier or biometric data. What comes back is a version number and the
-release notes. **It never installs anything** — on iOS no API permits that for a sideloaded app (see
-[docs/IOS.md](IOS.md)); the row tells you a release exists and where to get it.
-
-The request is a plain HTTPS call, so your IP address is visible to GitHub exactly as it would be if
-you opened the releases page in a browser. If that is not a trade you want, turn the toggle off; the
-manual button then remains the only way NOOP touches the network for this.
-
-Code: `Strand/System/UpdateChecker.swift` + `Strand/System/UpdateAvailability.swift` (Swift),
-`com.noop.update.UpdateCheck` + `com.noop.update.UpdateAvailability` (Android).
-
-### 1.1d Self-hosted push (Experimental, Android, off by default)
+### 1.1b Self-hosted push (Experimental, Android, off by default)
 
 Self-hosted push keeps a fresh one-way copy of selected rows on a machine the user controls. It is
 not a NOOP cloud, account, restore path, or two-way sync:
@@ -214,7 +140,7 @@ not a NOOP cloud, account, restore path, or two-way sync:
 The repository ships the Android client and protocol document, not a server. The feature remains
 Experimental and default-off under the boundary in [`SCOPE.md`](SCOPE.md).
 
-### 1.2 The macOS sandbox (and what it means for the AI Coach and the Oura import)
+### 1.2 The macOS sandbox
 
 On macOS the App Sandbox is the backstop. The app ships with a minimal entitlement set
 (`Strand/Resources/Strand.entitlements`):
@@ -236,13 +162,7 @@ That is the entire entitlement file. Four keys:
   your device."*
 - **`files.user-selected.read-write`** — lets the app read import files the user
   explicitly picks (and write the database in its own container).
-- **`network.client`** — outbound socket access. Added for the AI Coach on a
-  signed/sandboxed build, where the sandbox otherwise refuses any socket the app tries
-  to open (#128); the Oura history import (§1.1b) now relies on the same entitlement. The
-  ad-hoc distributed build applies **no** entitlements at all (unsigned build + ad-hoc
-  re-sign), so this key only matters for a signed/sandboxed build. The update check (§1.1c)
-  also uses outbound network access. The entitlement permits connections; feature code
-  determines when they happen and what they carry.
+- **`network.client`** — permits outbound connections for the optional AI Coach in sandboxed builds.
 
 Notably **absent**:
 
@@ -598,19 +518,10 @@ dedicated source id `nutrition-csv`, alongside your other metrics and entirely o
 
 ## 4. What NOOP does *not* collect or transmit
 
-- **No NOOP account, no NOOP login.** Nothing to sign into with NOOP itself; NOOP
-  issues no credentials of its own. The one exception is opt-in: the Oura history import
-  (§1.1b) has *you* sign into *your own* Oura account, at Oura's own login page, over
-  OAuth — NOOP never sees your Oura password, only the resulting tokens, kept in the
-  Keychain.
-- **No telemetry / analytics / crash reporting.** No third-party SDKs of that kind.
-- **No NOOP cloud, account sync, or operated remote backup.** The Oura history import (§1.1b) is
-  **inbound only**. Android self-hosted push (§1.1d) is the sole standing outbound export: off by
-  default, one-way, and directed only to the endpoint the user configured and owns.
-- **No advertising identifiers, no tracking.**
-- **No WHOOP account or API credentials.** NOOP talks only to the strap over local
-  BLE; it does not authenticate against, or pull from, any WHOOP server. (Oura is the
-  one account-based exception — see above and §1.1b.)
+- **No NOOP account or telemetry.** NOOP issues no credentials and includes no analytics or crash reporting.
+- **No NOOP cloud or remote backup.** Android self-hosted push (§1.1b) is a default-off export to a user-owned endpoint.
+- **No advertising identifiers or tracking.**
+- **No WHOOP account or API credentials.** NOOP communicates with the strap over local Bluetooth.
 
 ---
 
@@ -618,8 +529,7 @@ dedicated source id `nutrition-csv`, alongside your other metrics and entirely o
 
 | Surface | Risk | Mitigation | Where |
 |---------|------|------------|-------|
-| Process | Data exfiltration / network egress | Feature defaults, triggers, destinations and payloads are documented once in the [§1.1 inventory](#11-network-paths-canonical-inventory), including update checks and platform-service boundaries. No NOOP server, account or telemetry. Internet permission is not a destination allow-list. | App HTTP clients and source paths in §1.1 |
-| Oura history import | OAuth token / scope leakage, cross-account data mixing | Compiled out by default (`OURA_CLOUD_IMPORT`, §1.1b); tokens Keychain-only (`kSecAttrAccessibleAfterFirstUnlock`, never UserDefaults/plist); fixed OAuth scopes set at build time; raw + normalized rows partitioned under `deviceId = "oura-api"`; Oura's own scores kept reference-only (`ref_*`/`oura_*` metricSeries keys, never NOOP's Charge/Effort/Rest); `.cloudImport` is structurally priority-2 so it never seizes a WHOOP day; Forget Oura access purges tokens + every `oura-api` row incl. the raw archive | `Strand/Oura/OuraTokenStore.swift`, `Strand/Oura/OuraConnectModel.swift`, `Packages/WhoopStore/Sources/WhoopStore/OuraRawStore.swift` |
+| Process | Data exfiltration / network egress | Feature defaults, triggers, destinations and payloads are documented once in the [§1.1 inventory](#11-network-paths-canonical-inventory), including platform-service boundaries. No NOOP server, account or telemetry. Internet permission is not a destination allow-list. | App HTTP clients and source paths in §1.1 |
 | Filesystem | Broad disk access | Only `files.user-selected.read-write`; data stays in the sandbox container | `Strand.entitlements`, `Strand/Collect/StorePaths.swift` |
 | BLE frames | Malformed / adversarial packets | CRC8 + CRC32 (+ CRC16 for v5) gating; reject on failure | `WhoopProtocol/Framing.swift`, `Strand/BLE/FrameRouter.swift` |
 | BLE frames | Out-of-bounds reads from short/lying length | `nil`-returning bounds-checked readers; slice clamping; min-length guards | `WhoopProtocol/Interpreter.swift` |

@@ -21,7 +21,7 @@ on:
       - 'Packages/WhoopStore/Tests/WhoopStoreTests/Resources/**'
       - 'Strand/Resources/Localizable.xcstrings'
   push:
-    branches: [main]
+    branches: [main, personal-main]
     paths:
       - 'android/**'
       - '.github/workflows/android.yml'
@@ -61,8 +61,5 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Build debug APK
-        run: ./gradlew assembleFullDebug
-
-      - name: Run unit tests
-        run: ./gradlew testFullDebugUnitTest
+      - name: Build debug APK and run unit tests
+        run: ./gradlew assembleFullDebug testFullDebugUnitTest --no-build-cache --rerun-tasks
