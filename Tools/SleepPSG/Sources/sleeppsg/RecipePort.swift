@@ -75,9 +75,11 @@ struct RecipeConfig: Equatable {
     /// Transition matrix (rows = from, cols = to).
     var transition: [String: [String: Double]]
 
-    // The REM-latency guard (#930) and the sleep-onset rule it is measured from.
+    // Stage latency from the first sustained sleep onset.
     var remLatencyPenalty: Double
     var remLatencyMinutes: Double
+    var deepLatencyPenalty: Double
+    var deepLatencyMinutes: Double
     var onsetSustainedEpochs: Int
 
     /// Which REM-latency guard the recipe runs. Shipped is `.gradedFromOnset` (#930). The pre-#930 step is
@@ -107,7 +109,9 @@ struct RecipeConfig: Equatable {
             // either side without a second edit.
             "awake": ["deep": 0.0, "rem": 0.0, "light": 0.10, "awake": 0.90],
         ],
-        remLatencyPenalty: 3.0, remLatencyMinutes: 60.0, onsetSustainedEpochs: 10,
+        remLatencyPenalty: 3.0, remLatencyMinutes: 60.0,
+        deepLatencyPenalty: 3.0, deepLatencyMinutes: 20.0,
+        onsetSustainedEpochs: 10,
         remLatencyMode: .gradedFromOnset)
 
     var baseLogPrior: [String: Double] {
@@ -475,7 +479,10 @@ enum V2Recipe {
         let provisional = viterbi(seq, cfg)
         let originMin = sustainedSleepOnset(provisional, cfg).map { feats[$0].minutesSinceOnset } ?? 0.0
         for i in feats.indices {
-            seq[i]["rem"]! -= remLatencyGuard(feats[i].minutesSinceOnset - originMin, cfg)
+            let minutesSinceOnset = feats[i].minutesSinceOnset - originMin
+            seq[i]["rem"]! -= remLatencyGuard(minutesSinceOnset, cfg)
+            let deepLatency = min(1.0, max(0.0, 1.0 - minutesSinceOnset / cfg.deepLatencyMinutes))
+            seq[i]["deep"]! -= cfg.deepLatencyPenalty * deepLatency
         }
         return viterbi(seq, cfg)
     }
