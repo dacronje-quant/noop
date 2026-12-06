@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,7 +34,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.R
+import com.noop.ble.GroundTruthImuStatus
 import com.noop.testcentre.GroundTruthCollector
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -50,29 +51,38 @@ import java.util.Locale
 // The pill reads the collector's own persisted session state rather than a UI flag, so it shows exactly
 // what the collector will export: if the session is active on disk, the pill is up.
 
-/** The active raw-data session's start time, or null when nothing is recording. Re-read once a second:
- *  [GroundTruthCollector.snapshot] is a SharedPreferences read, so polling it is cheap, and it means the
- *  shell needs no callback wiring into the collector screen to notice a start or a stop. */
-@Composable
-internal fun rememberActiveRecordingStartMs(): Long? {
-    val context = LocalContext.current
-    val collector = remember { GroundTruthCollector.from(context) }
-    var startedAtMs by remember { mutableStateOf(activeStart(collector.snapshot())) }
-    LaunchedEffect(collector) {
-        while (true) {
-            startedAtMs = activeStart(collector.snapshot())
-            delay(1_000)
+internal enum class SensorRecordingPhase(val label: Int) {
+    WAITING(R.string.ground_truth_waiting_motion),
+    RECORDING(R.string.recording_chip_title_recording),
+    PAUSED(R.string.ground_truth_capture_paused);
+
+    companion object {
+        fun resolve(id: String, connected: Boolean, status: GroundTruthImuStatus, now: Long): SensorRecordingPhase {
+            if (!connected) return PAUSED
+            if (id != status.sessionId) return WAITING
+            val last = status.lastRealtimeSampleAtMs ?: return WAITING
+            return if (status.requested && now - last in 0L..4_000L) RECORDING else PAUSED
         }
     }
-    return startedAtMs
 }
 
-private fun activeStart(snapshot: GroundTruthCollector.Snapshot): Long? =
-    if (snapshot.active) snapshot.startedAtMs else null
-
-/** The pill itself: a pulsing red dot, "RECORDING" and the elapsed time, on a red-washed capsule. */
 @Composable
-internal fun RecordingStatusPill(startedAtMs: Long, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+internal fun rememberActiveRecording(): GroundTruthCollector.Snapshot? {
+    val context = LocalContext.current
+    val collector = remember { GroundTruthCollector.from(context) }
+    val snapshots = remember(collector) { collector.observeSnapshot() }
+    val snapshot by snapshots.collectAsStateWithLifecycle(collector.snapshot())
+    return snapshot.takeIf { it.active && it.sessionId != null }
+}
+
+@Composable
+internal fun RecordingStatusPill(
+    session: GroundTruthCollector.Snapshot,
+    connected: Boolean,
+    status: GroundTruthImuStatus,
+    onOpen: () -> Unit,
+) {
+    val startedAtMs = session.startedAtMs
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(startedAtMs) {
         while (true) {
@@ -80,12 +90,13 @@ internal fun RecordingStatusPill(startedAtMs: Long, onOpen: () -> Unit, modifier
             delay(1_000)
         }
     }
-    val label = stringResource(R.string.recording_chip_title_recording)
+    val phase = SensorRecordingPhase.resolve(requireNotNull(session.sessionId), connected, status, now)
+    val label = stringResource(phase.label)
     val elapsed = formatRecordingElapsed(now - startedAtMs)
-    val red = Palette.recording
+    val red = if (phase == SensorRecordingPhase.RECORDING) Palette.recording else Palette.statusWarning
     val shape = RoundedCornerShape(50)
     Row(
-        modifier = modifier
+        modifier = Modifier
             .heightIn(min = 40.dp)
             .clip(shape)
             .background(Palette.surfaceRaised)
@@ -99,7 +110,8 @@ internal fun RecordingStatusPill(startedAtMs: Long, onOpen: () -> Unit, modifier
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        RecordingDot(red)
+        if (phase == SensorRecordingPhase.RECORDING) RecordingDot(red)
+        else Box(Modifier.size(10.dp).clip(CircleShape).background(red))
         Text(label.uppercase(), style = NoopType.overline, color = Palette.textPrimary)
         Text(
             elapsed,

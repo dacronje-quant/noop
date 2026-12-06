@@ -4,13 +4,16 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.Slider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
@@ -22,11 +25,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.noop.R
+import com.noop.ble.WhoopConnectionService
+import com.noop.protocol.Whoop5RawImu
+import com.noop.testcentre.ImuSessionFileStore
 import com.noop.testcentre.GroundTruthCollector
 import com.noop.testcentre.GroundTruthCollector.Companion.SET_END
 import com.noop.testcentre.GroundTruthCollector.Companion.SET_START
@@ -43,6 +55,10 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     val live by vm.live.collectAsStateWithLifecycle()
     val imuStatus by vm.ble.groundTruthImuStatus.collectAsStateWithLifecycle()
+    val imuStore = remember { ImuSessionFileStore(context) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var liveSignals by remember { mutableStateOf<ImuSessionFileStore.SignalSecond?>(null) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var state by remember { mutableStateOf(collector.snapshot()) }
     var exportingSessionId by remember { mutableStateOf<String?>(null) }
     var sessions by remember { mutableStateOf(collector.sessions()) }
@@ -53,75 +69,56 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
     var sessionPendingDelete by remember { mutableStateOf<GroundTruthCollector.SessionSummary?>(null) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
 
-    LaunchedEffect(vm.activeStrapId) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            val strapIds = (sessions.mapNotNull { it.deviceId } + vm.ble.deviceId).filter(String::isNotBlank).toSet()
-            latestSensorTimestamps = strapIds.associateWith { vm.repo.latestCollectorSensorTs(it) }
-            captureStats = withContext(Dispatchers.IO) {
-                sessions.associate { it.id to collector.captureStats(it, nowMs) }
+    LaunchedEffect(sessions, lifecycle, live.lastSyncAt) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val active = sessions.firstOrNull { it.active }
+            val finished = withContext(Dispatchers.IO) {
+                sessions.filterNot { it.active }.associate { it.id to collector.captureStats(it) }
             }
-            delay(1_000)
+            captureStats = finished
+            liveSignals = null
+            val strapIds = sessions.mapNotNull { it.deviceId }.toSet() + vm.ble.deviceId
+            do {
+                nowMs = System.currentTimeMillis()
+                latestSensorTimestamps = strapIds.filter(String::isNotBlank).associateWith { vm.repo.latestCollectorSensorTs(it) }
+                if (active != null) {
+                    val (stats, signal) = withContext(Dispatchers.IO) {
+                        collector.captureStats(active, nowMs) to runCatching {
+                            imuStore.signalSecond(active.id, active.startedAtMs / 1_000L, Long.MAX_VALUE)
+                        }.getOrNull()
+                    }
+                    captureStats = finished + (active.id to stats)
+                    liveSignals = signal
+                    delay(1_000)
+                }
+            } while (active != null)
         }
     }
 
-    // Re-arm after a BLE reconnect or Android process restart while the manual session is still active.
-    LaunchedEffect(state.active, state.sessionId, live.historyReady, live.bonded) {
-        if (state.active && live.historyReady && live.bonded) state.sessionId?.let(vm.ble::startGroundTruthImuCapture)
-    }
-
     ScreenScaffold(
-        title = stringResource(R.string.ground_truth_title),
-        subtitle = stringResource(R.string.ground_truth_subtitle),
+        title = stringResource(R.string.ground_truth_signal_recording),
     ) {
         val activeSession = sessions.firstOrNull { it.active }
         NoopCard {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val activeStats = activeSession?.let { captureStats[it.id] }
-                Text(if (activeSession == null) stringResource(R.string.ground_truth_capture_status)
-                    else stringResource(R.string.ground_truth_recording, formatDuration(nowMs - activeSession.startedAtMs)),
-                    style = NoopType.headline, color = Palette.textPrimary)
-                if (activeStats != null) Text(
-                    stringResource(R.string.ground_truth_imu_coverage, formatBytes(activeStats.bytes), coverageText(activeStats)),
-                    style = NoopType.body,
-                    color = if (activeStats.coveredSeconds > 0) Palette.statusPositive else Palette.textSecondary,
-                )
-                Text(
-                    stringResource(when {
-                        live.connected && live.bonded -> R.string.ground_truth_band_connected_paired
-                        live.connected -> R.string.ground_truth_band_connected_pairing
-                        live.scanning -> R.string.ground_truth_band_searching
-                        else -> R.string.ground_truth_band_disconnected
-                    }),
-                    style = NoopType.body,
-                    color = if (live.connected) Palette.statusPositive else Palette.statusCritical,
-                )
-                Text(
-                    when {
-                        live.backfilling -> stringResource(R.string.ground_truth_history_running, live.syncChunksThisSession)
-                        live.lastSyncError != null -> live.lastSyncError.orEmpty()
-                        live.lastSyncAt != null -> stringResource(R.string.ground_truth_history_completed, diagnosticTime(live.lastSyncAt!! * 1000))
-                        else -> stringResource(R.string.ground_truth_history_none)
-                    },
-                    style = NoopType.body,
-                    color = Palette.textSecondary,
-                )
-                Text(
-                    latestSensorTimestamps[vm.ble.deviceId]?.let {
-                        stringResource(R.string.ground_truth_sensors_behind, diagnosticAge(it * 1000))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (activeSession != null) {
+                    val phase = SensorRecordingPhase.resolve(activeSession.id, live.connected && live.bonded, imuStatus, nowMs)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(stringResource(phase.label), style = NoopType.headline,
+                            color = if (phase == SensorRecordingPhase.RECORDING) Palette.recording else Palette.statusWarning)
+                        Text(formatRecordingElapsed(nowMs - activeSession.startedAtMs),
+                            style = NoopType.headline, color = Palette.textPrimary)
                     }
-                        ?: stringResource(R.string.ground_truth_sensors_none),
-                    style = NoopType.caption,
-                    color = Palette.textSecondary,
-                )
-                Text(
-                    stringResource(R.string.ground_truth_realtime_imu, imuStatus.note, imuStatus.packets, imuStatus.bytes,
-                        imuStatus.lastPacketAtMs?.let { stringResource(R.string.ground_truth_realtime_last, diagnosticAge(it)) }.orEmpty()),
-                    style = NoopType.body,
-                    color = if (imuStatus.packets > 0) Palette.statusPositive else Palette.textSecondary,
-                )
-                if (imuStatus.diagnostics.isNotEmpty()) {
-                    Text(imuStatus.diagnostics, style = NoopType.caption, color = Palette.textSecondary)
+                    captureStats[activeSession.id]?.let { stats ->
+                        Text(coverageText(stats), style = NoopType.caption, color = Palette.textSecondary)
+                    }
+                    SignalPreview(liveSignals)
+                } else {
+                    Text(stringResource(if (live.historyReady && live.bonded && vm.ble.supportsGroundTruthCapture) R.string.ground_truth_ready_motion
+                        else R.string.ground_truth_connect_motion),
+                        style = NoopType.headline, color = Palette.textPrimary)
+                    Text(stringResource(R.string.ground_truth_signal_summary),
+                        style = NoopType.body, color = Palette.textSecondary)
                 }
             }
         }
@@ -157,26 +154,16 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             NoopButton(
                 text = stringResource(R.string.ground_truth_start),
                 fullWidth = true,
-                enabled = vm.activeStrapId.isNotBlank(),
+                enabled = live.historyReady && live.bonded && vm.ble.supportsGroundTruthCapture,
                 onClick = {
                     // The id IMU samples and decoded rows are filed under, which can differ from the
                     // registry's active id after the connected strap's identity is adopted (#1881).
                     state = collector.start(vm.ble.deviceId)
                     sessions = collector.sessions()
+                    WhoopConnectionService.start(context)
                 },
             )
         }
-        NoopButton(
-            text = stringResource(R.string.ground_truth_add_historical),
-            kind = NoopButtonKind.Secondary,
-            fullWidth = true,
-            enabled = !state.active && vm.activeStrapId.isNotBlank(),
-            onClick = {
-                val end = System.currentTimeMillis()
-                collector.createHistoricalSession(vm.ble.deviceId, end - 60 * 60 * 1_000L, end)
-                sessions = collector.sessions()
-            },
-        )
         Text(stringResource(R.string.ground_truth_sessions), style = NoopType.title2, color = Palette.textPrimary)
         if (sessions.isEmpty()) {
             Text(stringResource(R.string.ground_truth_no_sessions), style = NoopType.body, color = Palette.textSecondary)
@@ -193,6 +180,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                     session = session,
                     latestSensorTs = session.deviceId?.let { latestSensorTimestamps[it] },
                     stats = captureStats[session.id],
+                    imuStore = imuStore,
                     exporting = exportingSessionId == session.id,
                     onComment = { comment ->
                         collector.setComment(session.id, comment)
@@ -282,6 +270,30 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                 }
             },
         )
+        TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+            Text(stringResource(R.string.ground_truth_diagnostics))
+        }
+        if (showDiagnostics) {
+            NoopCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(imuStatus.note, style = NoopType.body, color = Palette.textSecondary)
+                    if (imuStatus.diagnostics.isNotEmpty()) {
+                        Text(imuStatus.diagnostics, style = NoopType.caption, color = Palette.textSecondary)
+                    }
+                }
+            }
+            NoopButton(
+                text = stringResource(R.string.ground_truth_add_historical),
+                kind = NoopButtonKind.Secondary,
+                fullWidth = true,
+                enabled = !state.active && vm.activeStrapId.isNotBlank(),
+                onClick = {
+                    val end = System.currentTimeMillis()
+                    collector.createHistoricalSession(vm.ble.deviceId, end - 60 * 60 * 1_000L, end)
+                    sessions = collector.sessions()
+                },
+            )
+        }
     }
 
     markerEditor?.let { editor ->
@@ -352,6 +364,7 @@ private fun SessionCard(
     session: GroundTruthCollector.SessionSummary,
     latestSensorTs: Long?,
     stats: GroundTruthCollector.CaptureStats?,
+    imuStore: ImuSessionFileStore,
     exporting: Boolean,
     onComment: (String) -> Unit,
     onExport: () -> Unit,
@@ -361,6 +374,7 @@ private fun SessionCard(
     onEditStart: () -> Unit,
     onEditEnd: () -> Unit,
 ) {
+    var previewOpen by remember(session.id) { mutableStateOf(false) }
     val time = remember(session.startedAtMs, session.endedAtMs) { sessionTimeRange(session) }
     NoopCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -368,8 +382,7 @@ private fun SessionCard(
             val captureReady = stats?.complete == true
             Text(
                 when {
-                    session.endedAtMs == null -> stringResource(R.string.ground_truth_recording,
-                        stats?.let { coverageText(it) } ?: stringResource(R.string.ground_truth_waiting_imu))
+                    session.endedAtMs == null -> stats?.let { coverageText(it) } ?: stringResource(R.string.ground_truth_waiting_imu)
                     captureReady -> stringResource(R.string.ground_truth_ready_complete)
                     stats != null && stats.coveredSeconds > 0 -> stringResource(R.string.ground_truth_ready_missing, stats.missingSeconds)
                     !sensorCovered -> stringResource(R.string.ground_truth_waiting_history, diagnosticTime(requireNotNull(session.endedAtMs)))
@@ -416,6 +429,12 @@ private fun SessionCard(
                 minLines = 2,
                 maxLines = 4,
             )
+            if (!session.active && (stats?.coveredSeconds ?: 0) > 0) {
+                TextButton(onClick = { previewOpen = !previewOpen }) {
+                    Text(stringResource(if (previewOpen) R.string.ground_truth_hide_signals else R.string.ground_truth_show_signals))
+                }
+                if (previewOpen) SavedSignalPreview(imuStore, session)
+            }
             if (session.deviceId == null) {
                 Text(stringResource(R.string.ground_truth_legacy_no_sensors), style = NoopType.caption, color = Palette.textSecondary)
             }
@@ -433,6 +452,70 @@ private fun SessionCard(
                 enabled = !session.active && !exporting,
                 onClick = onDelete,
             )
+        }
+    }
+}
+
+@Composable
+private fun SavedSignalPreview(store: ImuSessionFileStore, session: GroundTruthCollector.SessionSummary) {
+    val from = (session.startedAtMs + 999L) / 1_000L
+    val to = (session.endedAtMs ?: return) / 1_000L - 1L
+    if (to < from) return
+    var selected by remember(session.id, from, to) { mutableStateOf<Long?>(null) }
+    var signal by remember(session.id, from, to) { mutableStateOf<ImuSessionFileStore.SignalSecond?>(null) }
+    LaunchedEffect(session.id, from, to, selected) {
+        val second = selected
+        if (second != null) delay(100)
+        signal = withContext(Dispatchers.IO) {
+            runCatching { store.signalSecond(session.id, second ?: from, second ?: to) }.getOrNull()
+        }
+    }
+    val second = selected ?: signal?.timestamp ?: to
+    if (to > from) {
+        Slider(value = (second - from).toFloat(), onValueChange = { selected = from + it.toLong() },
+            valueRange = 0f..(to - from).toFloat())
+    }
+    SignalPreview(signal?.takeIf { it.timestamp == second }, second)
+}
+
+@Composable
+private fun SignalPreview(signal: ImuSessionFileStore.SignalSecond?, second: Long? = signal?.timestamp) {
+    if (second != null) Text(diagnosticTime(second * 1_000L), style = NoopType.caption, color = Palette.textSecondary)
+    if (signal == null) {
+        Text(stringResource(R.string.ground_truth_no_motion_samples), style = NoopType.body, color = Palette.textSecondary)
+        return
+    }
+    val colors = listOf(Palette.accent, Palette.effortColor, Palette.restColor)
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf("X", "Y", "Z").forEachIndexed { index, axis ->
+            Text(axis, style = NoopType.captionNumber, color = colors[index])
+        }
+    }
+    SignalTrace(signal, R.string.ground_truth_accelerometer, 0, Whoop5RawImu.accelScale)
+    SignalTrace(signal, R.string.ground_truth_gyroscope, 3, Whoop5RawImu.gyroScale)
+}
+
+@Composable
+private fun SignalTrace(signal: ImuSessionFileStore.SignalSecond, label: Int, firstAxis: Int, scale: Double) {
+    val samples = Whoop5RawImu.sampleCount
+    val axes = remember(signal, firstAxis) {
+        List(3) { axis -> List(samples) { i -> signal.columns[(firstAxis + axis) * samples + i] * scale } }
+    }
+    val limit = axes.maxOf { axis -> axis.maxOf { kotlin.math.abs(it) } }.coerceAtLeast(scale)
+    val colors = listOf(Palette.accent, Palette.effortColor, Palette.restColor)
+    val baseline = Palette.hairline
+    Text(stringResource(label), style = NoopType.subhead, color = Palette.textPrimary)
+    Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+        drawLine(baseline, Offset(0f, center.y), Offset(size.width, center.y))
+        axes.forEachIndexed { axis, values ->
+            val trace = Path().apply {
+                values.forEachIndexed { index, sample ->
+                    val x = size.width * index / (samples - 1)
+                    val y = center.y - (sample / limit).toFloat() * center.y
+                    if (index == 0) moveTo(x, y) else lineTo(x, y)
+                }
+            }
+            drawPath(trace, colors[axis], style = Stroke(width = 1.5.dp.toPx()))
         }
     }
 }

@@ -58,8 +58,12 @@
       "kotlin": ["current.active && current.sessionId == sessionId", "sessions.none { it.active }"]
     },
     "bluetooth_reconnect_rearm": {
-      "swift": ["onChangeCompat(of: live.rawCollectorReady)", "rawCaptureInFlight = false"],
-      "kotlin": ["LaunchedEffect(state.active, state.sessionId, live.historyReady, live.bonded)", "startGroundTruthImuCapture"]
+      "swift": ["self?.resumeGroundTruthRawCapture()", "active.deviceId == deviceId", "rawCaptureInFlight = false"],
+      "kotlin": ["combine(captureStore.observeSnapshot(), linkReady)", "session.deviceId == ble.deviceId", "session.sessionId?.let(ble::startGroundTruthImuCapture)"]
+    },
+    "recorded_signal_preview": {
+      "swift": ["func signalSecond(", "SensorSignalPreview", "Whoop5RawImu.accelScale", "Whoop5RawImu.gyroScale"],
+      "kotlin": ["fun signalSecond(", "SignalPreview", "Whoop5RawImu.accelScale", "Whoop5RawImu.gyroScale"]
     },
     "session_files_removed_with_session": {
       "swift": ["deleteFiles(sessionId", "removeItem(metadata)"],

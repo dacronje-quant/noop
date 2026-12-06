@@ -63,6 +63,14 @@ final class RawDataSessionStore: ObservableObject {
                                          appropriateFor: nil, create: true)) ?? fileManager.temporaryDirectory
         directory = override ?? base.appendingPathComponent("OpenWhoop/RawDataSessions", isDirectory: true)
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        try? fileManager.setAttributes(protection, ofItemAtPath: directory.path)
+        let children = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for child in children where child.pathExtension == "json" {
+            try? fileManager.setAttributes(protection, ofItemAtPath: child.path)
+        }
+        #endif
         encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         reload()
@@ -223,7 +231,11 @@ final class RawDataSessionStore: ObservableObject {
 
     private func persist(_ session: Session) {
         guard let data = try? encoder.encode(session) else { return }
+        #if os(iOS)
+        try? data.write(to: file(session.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
         try? data.write(to: file(session.id), options: .atomic)
+        #endif
     }
 
     private func file(_ id: String) -> URL { directory.appendingPathComponent("session-\(id).json") }

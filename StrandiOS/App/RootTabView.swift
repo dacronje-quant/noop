@@ -20,7 +20,7 @@ struct RootTabView: View {
     /// Not tab chrome: with this off the AI is off. The tab goes, the Today launcher card goes, and the
     /// daily brief is cancelled, because the brief calls a provider from the BACKGROUND with no UI
     /// attached and would otherwise keep posting AI notifications for a feature the wearer switched off.
-    @AppStorage("noop.coachEnabled") private var coachEnabled = true
+    @AppStorage("noop.coachEnabled") private var coachEnabled = false
     @AppStorage("noop.bottomBarAutoHide") private var bottomBarAutoHide = false
 
     /// The live gym session, owned at the app root — see `LiftSessionController`.
@@ -473,76 +473,71 @@ struct RootTabView: View {
         .tabItem { Label(title, systemImage: icon) }
     }
 
-    // The "More" tab is the app's catch-all index. It was a plain SwiftUI `List` with system large-title
-    // + system title-case section headers, so it didn't match any other page (which all use ScreenScaffold
-    // + SectionHeader's UPPERCASE overline + the 28pt section rhythm). Rebuilt on the shared page chrome:
-    // ScreenScaffold for the title1 "More" + subtitle, a `SectionHeader` overline per group, and the group's
-    // rows in a single grouped NoopCard with hairline dividers — the same row idiom Settings/Health use.
     private func moreTab(path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
         NavigationStack(path: path) {
-            ScreenScaffold(title: "More", subtitle: "Everything else, one tap away",
+            ScreenScaffold(title: "More",
                            onRefresh: { await repo.refresh() },
                            topBackground: liquidScaffoldSky()) {
-                // Bento index: every group is always open and every screen is ONE tap from here. The
-                // groups used to collapse (Data + App started closed), which hid half the app behind a
-                // header nobody knew to tap.
-                moreSection("Insights", tint: StrandPalette.accent) {
-                    MoreRow("What Moves You", "wand.and.sparkles", .insightsHub)
-                    MoreRow("Intelligence", "brain.head.profile", .intelligence)
-                    // K3: Coach promoted to a top-level tab — no longer listed under More.
-                    MoreRow("Insights", "lightbulb.fill", .insights)
-                    MoreRow("Explore", "square.grid.2x2.fill", .explore)
-                    MoreRow("Compare", "rectangle.split.2x1.fill", .compare)
-                }
-                moreSection("Body", tint: StrandPalette.effortColor) {
-                    MoreRow("Live", "waveform.path.ecg", .live)
+                moreTiles(tint: StrandPalette.accent) {
+                    MoreRow("Sensor recording", "record.circle", .rawDataCollector)
                     MoreRow("Workouts", "figure.run", .workouts)
-                    MoreRow("Lift Log", "dumbbell.fill", .liftLog)
-                    MoreRow("Health", "heart.text.square.fill", .health)
-                    MoreRow("Lab Book", "books.vertical.fill", .labBook)
-                    MoreRow("Stress", "bolt.heart.fill", .stress)
-                    MoreRow("Breathe", "wind", .breathe)
-                    MoreRow("Intervals", "timer", .intervals)
-                    // Experimental beat-to-beat regularity visualization — self-gates on its own consent.
-                    MoreRow("Rhythm", "waveform.path", .rhythm)
-                }
-                moreSection("Data", tint: StrandPalette.restColor) {
-                    // The 5/MG motion recorder used to sit two screens deep inside Test Centre.
-                    MoreRow("5/MG Raw Data Collector", "record.circle", .rawDataCollector)
-                    // Pairing and switching straps, previously reachable only from a link inside Live.
                     MoreRow("Devices", "applewatch.radiowaves.left.and.right", .devices)
-                    MoreRow("Your Data, Fused", "square.stack.3d.up.fill", .fusedRecord)
-                    MoreRow("Apple Health", "heart.fill", .appleHealth)
-                    MoreRow("Mi Band", "figure.walk.motion", .miBand)
-                    MoreRow("Data Sources", "externaldrive.fill", .dataSources)
+                    MoreRow("Live", "waveform.path.ecg", .live)
                     MoreRow("Backup & Sync", "externaldrive.fill.badge.icloud", .backupSync)
-                    // #155: HealthKit-free Apple Health path for sideloaded installs (Siri Shortcut
-                    // reads the opt-in Documents/noop_sync.txt drop file).
-                    MoreRow("Shortcuts Export", "square.and.arrow.up.fill", .shortcutsExport)
-                    // The plain 4.0 vs 5.0/MG capability grid — what NOOP reads live off each strap.
-                    MoreRow("NOOP Limitations", "list.bullet.rectangle", .noopLimitations)
-                }
-                moreSection("App", tint: nil) {
-                    // #805/#811: the v7.3.1 #766 alarm consolidation moved Smart Alarm under a single
-                    // "Alarms" sidebar entry (RootView .smartAlarm) but the regression dropped the row
-                    // from the iPhone More list, leaving Alarms unreachable on iPhone. Restore it here
-                    // (route to SmartAlarmView, the cross-platform iOS/macOS surface).
-                    //
-                    // Notifications (RootView .notifications) is deliberately NOT added: that screen is
-                    // macOS-only (it picks which Mac apps tap your wrist via NSWorkspace, imports AppKit,
-                    // and project.yml excludes Screens/NotificationSettingsView.swift from the iOS target),
-                    // so it can't compile or apply on iPhone. iPhone's wrist-alert controls live on the
-                    // Automations screen instead. Its absence from the iPhone More list is correct.
-                    MoreRow("Alarms", "alarm.fill", .alarms)
-                    MoreRow("Automations", "wand.and.stars", .automations)
-                    // The Test Centre (the diagnostics + bug-report hub) gets a first-class home here, not
-                    // just buried in Settings, so the feedback loop is one tap from the More tab.
-                    MoreRow("Test Centre", "stethoscope", .testCentre)
-                    MoreRow("Siri & Shortcuts", "mic.fill", .siriShortcuts)
-                    // #477 lives here rather than inside Settings: the strap-battery levers are the
-                    // ones people reach for when a strap is running down, so they get their own row.
-                    MoreRow("Power saving", "battery.25", .powerSaving)
                     MoreRow("Settings", "gearshape.fill", .settings)
+                }
+                DisclosureGroup("Advanced") {
+                    VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+                        moreSection("Insights", tint: StrandPalette.accent) {
+                            MoreRow("What Moves You", "wand.and.sparkles", .insightsHub)
+                            MoreRow("Intelligence", "brain.head.profile", .intelligence)
+                            // K3: Coach promoted to a top-level tab — no longer listed under More.
+                            MoreRow("Insights", "lightbulb.fill", .insights)
+                            MoreRow("Explore", "square.grid.2x2.fill", .explore)
+                            MoreRow("Compare", "rectangle.split.2x1.fill", .compare)
+                        }
+                        moreSection("Body", tint: StrandPalette.effortColor) {
+                            MoreRow("Lift Log", "dumbbell.fill", .liftLog)
+                            MoreRow("Health", "heart.text.square.fill", .health)
+                            MoreRow("Lab Book", "books.vertical.fill", .labBook)
+                            MoreRow("Stress", "bolt.heart.fill", .stress)
+                            MoreRow("Breathe", "wind", .breathe)
+                            MoreRow("Intervals", "timer", .intervals)
+                            // Experimental beat-to-beat regularity visualization — self-gates on its own consent.
+                            MoreRow("Rhythm", "waveform.path", .rhythm)
+                        }
+                        moreSection("Data", tint: StrandPalette.restColor) {
+                            MoreRow("Your Data, Fused", "square.stack.3d.up.fill", .fusedRecord)
+                            MoreRow("Apple Health", "heart.fill", .appleHealth)
+                            MoreRow("Mi Band", "figure.walk.motion", .miBand)
+                            MoreRow("Data Sources", "externaldrive.fill", .dataSources)
+                            // #155: HealthKit-free Apple Health path for sideloaded installs (Siri Shortcut
+                            // reads the opt-in Documents/noop_sync.txt drop file).
+                            MoreRow("Shortcuts Export", "square.and.arrow.up.fill", .shortcutsExport)
+                            // The plain 4.0 vs 5.0/MG capability grid — what NOOP reads live off each strap.
+                            MoreRow("NOOP Limitations", "list.bullet.rectangle", .noopLimitations)
+                        }
+                        moreSection("App", tint: nil) {
+                            // #805/#811: the v7.3.1 #766 alarm consolidation moved Smart Alarm under a single
+                            // "Alarms" sidebar entry (RootView .smartAlarm) but the regression dropped the row
+                            // from the iPhone More list, leaving Alarms unreachable on iPhone. Restore it here
+                            // (route to SmartAlarmView, the cross-platform iOS/macOS surface).
+                            //
+                            // Notifications (RootView .notifications) is deliberately NOT added: that screen is
+                            // macOS-only (it picks which Mac apps tap your wrist via NSWorkspace, imports AppKit,
+                            // and project.yml excludes Screens/NotificationSettingsView.swift from the iOS target),
+                            // so it can't compile or apply on iPhone. iPhone's wrist-alert controls live on the
+                            // Automations screen instead. Its absence from the iPhone More list is correct.
+                            MoreRow("Alarms", "alarm.fill", .alarms)
+                            MoreRow("Automations", "wand.and.stars", .automations)
+                            MoreRow("Test Centre", "stethoscope", .testCentre)
+                            MoreRow("Siri & Shortcuts", "mic.fill", .siriShortcuts)
+                            // #477 lives here rather than inside Settings: the strap-battery levers are the
+                            // ones people reach for when a strap is running down, so they get their own row.
+                            MoreRow("Power saving", "battery.25", .powerSaving)
+                        }
+                    }
+                    .padding(.top, NoopMetrics.space3)
                 }
             }
             // The rows push MoreDestination VALUES so a re-tap of the More tab can pop them off the
@@ -566,19 +561,21 @@ struct RootTabView: View {
 
     /// One titled group in the Bento More index: an overline header over a two-column grid of tiles. The
     /// group's `tint` colours its tiles' icons and wash, so the four groups read as four colour blocks.
-    /// Always open — the old collapsible headers hid whole groups by default.
     @ViewBuilder
     private func moreSection<Rows: View>(_ title: String, tint: Color?,
                                          @ViewBuilder rows: @escaping () -> Rows) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: NoopMetrics.space2) {
             Text(title).strandOverline()
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                      spacing: 12) {
-                rows()
-            }
-            .environment(\.moreTileTint, tint)
+            moreTiles(tint: tint, rows: rows)
         }
+    }
+
+    private func moreTiles<Rows: View>(tint: Color?, @ViewBuilder rows: () -> Rows) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: NoopMetrics.space3),
+                           GridItem(.flexible(), spacing: NoopMetrics.space3)],
+                  spacing: NoopMetrics.space3, content: rows)
+            .environment(\.moreTileTint, tint)
     }
 }
 

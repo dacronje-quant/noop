@@ -2257,6 +2257,11 @@ public final class BLEManager: NSObject, ObservableObject {
         guard state.rawCollectorReady, commandChannelReady else { return false }
         resetRawCollectorCounters()
         rawCollectorSessionID = sessionId
+        state.rawCollectorCaptureID = sessionId
+        state.rawCollectorLastRealtimeSampleAt = nil
+        #if os(iOS)
+        ImuSessionFileStore.shared.prepareForLockedCapture(sessionId)
+        #endif
         rawActivationResults.removeAll()
         rawCaptureInFlight = true
         state.rawCollectorStatus = "IMU activation queued; awaiting strap replies"
@@ -2286,6 +2291,8 @@ public final class BLEManager: NSObject, ObservableObject {
             }
         }
         rawCaptureInFlight = false
+        state.rawCollectorCaptureID = nil
+        state.rawCollectorLastRealtimeSampleAt = nil
         rawCaptureStoppedAt = Date()
         state.rawCollectorStatus = "Stopped; accepting history repair"
         publishRawCollectorDiagnostics(force: true)
@@ -2363,13 +2370,17 @@ public final class BLEManager: NSObject, ObservableObject {
             return
         }
         if report { rawImuDecoded += 1 }
+        let now = Date()
         let routed = ImuSessionFileStore.shared.append(deviceId: deviceId, ts: Int64(ts), columns: columns,
-                                                       receivedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
-        guard report else { return }
-        if routed > 0 {
+                                                       receivedAtMs: Int64(now.timeIntervalSince1970 * 1_000))
+        guard let sessionID = rawCollectorSessionID else { return }
+        if routed.contains(sessionID) {
+            if type == 43 && rawCaptureInFlight { state.rawCollectorLastRealtimeSampleAt = now }
             rawImuRouted += 1
             rawImuRoutedBytes += frame.count
             state.rawCollectorStatus = type == 47 ? "Recovered IMU from history" : "Receiving realtime IMU"
+        } else if !routed.isEmpty {
+            return
         } else if let gap = ImuSessionFileStore.shared.routingGap(deviceId: deviceId, ts: Int64(ts)) {
             rawImuUnrouted += 1
             let history = type == 47
@@ -2387,8 +2398,18 @@ public final class BLEManager: NSObject, ObservableObject {
     }
 
     private func updateRawCollectorReadiness() {
-        state.rawCollectorReady = state.bonded && connectHandshakeDone
+        let ready = state.bonded && connectHandshakeDone && commandChannelReady
             && whoop5NotifyCharacteristics.contains(where: \.isNotifying)
+        guard ready != state.rawCollectorReady else { return }
+        state.rawCollectorReady = ready
+        guard ready else { return }
+        // Defer one main-queue turn so the connect handshake can queue its clock writes first.
+        DispatchQueue.main.async { [weak self] in self?.resumeGroundTruthRawCapture() }
+    }
+
+    private func resumeGroundTruthRawCapture() {
+        guard let active = RawDataSessionStore.shared.active, active.deviceId == deviceId else { return }
+        startGroundTruthRawCapture(sessionId: active.id)
     }
 
     /// Stop a realtime IMU producer left armed after a crash, lost stop write, or another client.
@@ -6803,6 +6824,8 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
             publishRawCollectorDiagnostics(force: true)
         }
         rawCollectorSessionID = nil
+        state.rawCollectorCaptureID = nil
+        state.rawCollectorLastRealtimeSampleAt = nil
         // The strap forgets the realtime-HR toggle across a disconnect; the post-bond branch re-arms it
         // from `wantsRealtime`. Clear only the "what we last sent" flag — `screenWantsRealtime` /
         // `keepRealtimeForData` (and thus `wantsRealtime`) are intent and must survive a reconnect so the

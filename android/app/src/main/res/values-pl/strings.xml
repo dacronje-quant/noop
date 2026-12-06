@@ -2894,4 +2894,17 @@
     <string name="health_connect_write_vitals_detail">Tętno spoczynkowe, zmienność rytmu, tlen we krwi i częstość oddechów</string>
     <string name="health_connect_write_steps_note">Opaska tylko szacuje kroki na podstawie ruchu nadgarstka, a wynik zwykle mocno odbiega od prawdy. Liczą je WHOOP 5.0 i MG. WHOOP 4.0 nie ma licznika kroków, więc nic nie jest zapisywane. Nie polecamy tego, zwłaszcza jeśli telefon lub zegarek już liczy kroki.</string>
     <string name="health_connect_write_stays">Po wyłączeniu nie pojawiają się nowe wpisy. To, co już jest w Health Connect, zostaje.</string>
+    <string name="ground_truth_signal_recording">Rejestrowanie czujników</string>
+    <string name="ground_truth_waiting_motion">Oczekiwanie na dane o ruchu</string>
+    <string name="ground_truth_capture_paused">Rejestrowanie wstrzymane</string>
+    <string name="ground_truth_ready_motion">Gotowe do rejestrowania</string>
+    <string name="ground_truth_connect_motion">Połącz WHOOP 5/MG</string>
+    <string name="ground_truth_signal_summary">Akcelerometr i żyroskop 100 Hz</string>
+    <string name="ground_truth_diagnostics">Diagnostyka i eksport historii</string>
+    <string name="ground_truth_show_signals">Pokaż sygnały</string>
+    <string name="ground_truth_hide_signals">Ukryj sygnały</string>
+    <string name="ground_truth_no_motion_samples">Brak próbek ruchu w tej sekundzie</string>
+    <string name="ground_truth_accelerometer">Akcelerometr (g)</string>
+    <string name="ground_truth_gyroscope">Żyroskop (°/s)</string>
+    <string name="personal_advanced">Zaawansowany</string>
 </resources>

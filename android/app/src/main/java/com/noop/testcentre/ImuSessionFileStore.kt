@@ -17,6 +17,8 @@ class ImuSessionFileStore(private val context: Context) {
     data class Stats(val bytes: Long, val coveredSeconds: Int, val firstTs: Long?)
     data class ExportSegment(val name: String, val data: ByteArray, val startTs: Long, val endTs: Long,
                              val sampleCount: Int)
+    data class SignalSecond(val timestamp: Long, val columns: ShortArray)
+
     private data class Record(val ts: Long, val receivedAtMs: Long, val columns: ShortArray)
     private val prefs = context.getSharedPreferences("imu-session-windows", Context.MODE_PRIVATE)
     private val directory = File(context.filesDir, "raw-imu-sessions").apply { mkdirs() }
@@ -93,8 +95,8 @@ class ImuSessionFileStore(private val context: Context) {
         Stats(disk + pendingBytes, covered.size, covered.minOrNull())
     }
 
-    fun append(deviceId: String, ts: Long, columns: ShortArray, receivedAtMs: Long): Int = synchronized(lock) {
-        var writes = 0
+    fun append(deviceId: String, ts: Long, columns: ShortArray, receivedAtMs: Long): Set<String> = synchronized(lock) {
+        val writtenSessions = mutableSetOf<String>()
         for (id in ids()) {
             if (prefs.getString("$id.device", null) != deviceId) continue
             val from = prefs.getLong("$id.from", Long.MAX_VALUE)
@@ -105,9 +107,24 @@ class ImuSessionFileStore(private val context: Context) {
             val key = "$id/$bucket"
             pending.getOrPut(key) { mutableListOf() } += Record(ts, receivedAtMs, columns)
             if (pending[key]!!.size >= BLOCK_SECONDS) flushKey(key)
-            writes++
+            writtenSessions += id
         }
-        writes
+        writtenSessions
+    }
+
+    /** Read one recorded second, consulting the pending buffer before opening its on-disk segment. */
+    fun signalSecond(id: String, from: Long, to: Long): SignalSecond? = synchronized(lock) {
+        if (to < from) return@synchronized null
+        val queued = pending.asSequence().filter { it.key.startsWith("$id/") }
+            .flatMap { it.value.asSequence() }.map { it.ts }.filter { it in from..to }.maxOrNull()
+        val files = if (from == to) listOf(segmentFile(id, bucketStart(from))).filter(File::isFile) else segmentFiles(id)
+        val saved = files.asSequence().flatMap { timestamps(it).asSequence() }
+            .filter { it in from..to }.maxOrNull()
+        val ts = listOfNotNull(queued, saved).maxOrNull() ?: return@synchronized null
+        val bucket = bucketStart(ts)
+        val row = pending["$id/$bucket"]?.firstOrNull { it.ts == ts }
+            ?: decodeFile(segmentFile(id, bucket).readBytes()).firstOrNull { it.ts == ts }
+        row?.let { SignalSecond(it.ts, it.columns) }
     }
 
     /** Why [append] stored nothing for strap second [ts]: null when every session window holding it already

@@ -34,6 +34,8 @@ public final class LiveState: ObservableObject {
     /// would have been declined anyway — never when it would have run. Kotlin twin: `LiveState.historyReady`.
     @Published public var historyReady: Bool = false
     @Published var rawCollectorReady = false
+    @Published var rawCollectorCaptureID: String?
+    @Published var rawCollectorLastRealtimeSampleAt: Date?
     @Published var rawCollectorStatus = ""
     @Published var rawCollectorDiagnostics = ""
     /// #34: bumped by BLEManager once a WHOOP 4.0 connection has BOTH run its connect handshake (hello +

@@ -33,4 +33,22 @@ final class RecordingElapsedTests: XCTestCase {
         XCTAssertEqual(RecordingElapsed.elapsedMs(since: start, now: now), 61_000)
         XCTAssertEqual(RecordingElapsed.format(ms: RecordingElapsed.elapsedMs(since: start, now: now)), "01:01")
     }
+
+    @MainActor
+    func testRecordingRequiresFreshRealtimeSamplesFromTheOpenSession() {
+        let live = LiveState()
+        let received = Date(timeIntervalSince1970: 10)
+        live.connected = true
+        live.bonded = true
+        live.rawCollectorCaptureID = "current"
+        XCTAssertEqual(SensorRecordingPhase.resolve(sessionID: "current", live: live, now: received), .waiting)
+        live.rawCollectorLastRealtimeSampleAt = received
+        XCTAssertEqual(SensorRecordingPhase.resolve(sessionID: "other", live: live, now: received), .waiting)
+        XCTAssertEqual(SensorRecordingPhase.resolve(sessionID: "current", live: live,
+                                                    now: received.addingTimeInterval(4)), .recording)
+        XCTAssertEqual(SensorRecordingPhase.resolve(sessionID: "current", live: live,
+                                                    now: received.addingTimeInterval(4.001)), .paused)
+        live.connected = false
+        XCTAssertEqual(SensorRecordingPhase.resolve(sessionID: "current", live: live, now: received), .paused)
+    }
 }

@@ -203,7 +203,7 @@ struct RootView: View {
     /// The liquid Today (default) vs the classic Today, same flag the iOS shell + Settings toggle read.
     @AppStorage("noop.liquidTodayEnabled") private var liquidTodayEnabled = true
     /// The Coach master switch (`noop.coachEnabled`, shared by name with Android and iOS). Default ON.
-    @AppStorage("noop.coachEnabled") private var coachEnabled = true
+    @AppStorage("noop.coachEnabled") private var coachEnabled = false
 
     @State private var selection: NavItem? = .today
     /// Which sidebar groups are expanded (S1, #805). Default = the group owning the launch selection

@@ -1174,7 +1174,7 @@ object NoopPrefs {
     const val KEY_COACH_ENABLED = "noop.coachEnabled"
 
     fun coachEnabled(context: Context): Boolean =
-        of(context).getBoolean(KEY_COACH_ENABLED, true)
+        of(context).getBoolean(KEY_COACH_ENABLED, false)
 
     fun setCoachEnabled(context: Context, enabled: Boolean) {
         of(context).edit().putBoolean(KEY_COACH_ENABLED, enabled).apply()

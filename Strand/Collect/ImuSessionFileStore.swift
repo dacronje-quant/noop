@@ -6,6 +6,10 @@ import Foundation
 final class ImuSessionFileStore {
     struct Stats { let bytes: Int64; let coveredSeconds: Int; let firstTs: Int64? }
     struct ExportSegment { let name: String; let data: Data; let startTs, endTs: Int; let sampleCount: Int }
+    struct SignalSecond {
+        let timestamp: Int64
+        let columns: [Int16]
+    }
     private struct Window: Codable { let id, deviceId: String; let from: Int64; var to: Int64? }
     private struct Record { let ts, receivedAtMs: Int64; let columns: [Int16] }
     static let shared = ImuSessionFileStore()
@@ -18,6 +22,9 @@ final class ImuSessionFileStore {
     private let directory: URL
     private var seen: [String: Set<Int64>] = [:]
     private var pending: [String: [Record]] = [:]
+    #if os(iOS)
+    private var protectedSegments = Set<URL>()
+    #endif
 
     private init() {
         let fm = FileManager.default
@@ -25,6 +32,9 @@ final class ImuSessionFileStore {
                                 appropriateFor: nil, create: true)) ?? fm.temporaryDirectory
         directory = base.appendingPathComponent("OpenWhoop/RawImuSessions", isDirectory: true)
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        try? fm.setAttributes(Self.captureProtection, ofItemAtPath: directory.path)
+        #endif
     }
 
     func start(id: String, deviceId: String, fromMs: Int64) {
@@ -60,8 +70,8 @@ final class ImuSessionFileStore {
     }
 
     @discardableResult
-    func append(deviceId: String, ts: Int64, columns: [Int16], receivedAtMs: Int64) -> Int {
-        var count = 0
+    func append(deviceId: String, ts: Int64, columns: [Int16], receivedAtMs: Int64) -> Set<String> {
+        var writtenSessions = Set<String>()
         for window in windows() where window.deviceId == deviceId && ts >= window.from
             && ts <= (window.to ?? Int64.max) {
             let bucket = Self.bucketStart(ts), url = segmentFile(window.id, bucket)
@@ -71,10 +81,48 @@ final class ImuSessionFileStore {
             let pendingKey = "\(window.id)/\(bucket)"
             pending[pendingKey, default: []].append(Record(ts: ts, receivedAtMs: receivedAtMs, columns: columns))
             if pending[pendingKey]!.count >= Self.blockSeconds { flushKey(pendingKey) }
-            count += 1
+            writtenSessions.insert(window.id)
         }
-        return count
+        return writtenSessions
     }
+
+    /// The latest recorded second in this window. A single-second request leaves gaps visible.
+    func signalSecond(_ id: String, from: Int64, to: Int64) -> SignalSecond? {
+        guard from <= to else { return nil }
+        let queued = pending.lazy.filter { $0.key.hasPrefix("\(id)/") }.flatMap { $0.value }
+            .filter { $0.ts >= from && $0.ts <= to }.max { $0.ts < $1.ts }
+        let files = from == to ? [segmentFile(id, Self.bucketStart(from))] : Array(segmentFiles(id).reversed())
+        for file in files {
+            let timestamps = indexedTimestamps(file)
+            guard let latest = timestamps.filter({ $0 >= from && $0 <= to }).max() else { continue }
+            if let queued, queued.ts >= latest { return SignalSecond(timestamp: queued.ts, columns: queued.columns) }
+            let records = decode((try? Data(contentsOf: file)) ?? Data())
+            if let row = records.first(where: { $0.ts == latest }) {
+                return SignalSecond(timestamp: row.ts, columns: row.columns)
+            }
+        }
+        return queued.map { SignalSecond(timestamp: $0.ts, columns: $0.columns) }
+    }
+
+    #if os(iOS)
+    private static let captureProtection: [FileAttributeKey: Any] = [
+        .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+    ]
+
+    /// Repair the directory and existing segments of a session started by an older build.
+    func prepareForLockedCapture(_ id: String) {
+        let dir = sessionDirectory(id)
+        try? FileManager.default.setAttributes(Self.captureProtection, ofItemAtPath: dir.path)
+        for file in segmentFiles(id) { prepareSegmentProtection(file) }
+    }
+
+    private func prepareSegmentProtection(_ file: URL) {
+        guard !protectedSegments.contains(file) else { return }
+        if (try? FileManager.default.setAttributes(Self.captureProtection, ofItemAtPath: file.path)) != nil {
+            protectedSegments.insert(file)
+        }
+    }
+    #endif
 
     /// Why `append` stored nothing for strap second `ts`: nil when every session window holding it already
     /// has that second (a history replay of realtime data), otherwise the routing gap — no session for
@@ -97,14 +145,15 @@ final class ImuSessionFileStore {
     }
 
     func stats(_ id: String, from: Int, to: Int) -> Stats {
-        let records = readRecords(id, from: from, to: to, includePending: true)
-        let disk = segmentFiles(id).reduce(Int64(0)) { value, url in
+        let files = segmentFiles(id)
+        let records = pending.filter { $0.key.hasPrefix("\(id)/") }.values.flatMap { $0 }
+        var covered = Set(records.map(\.ts).filter { $0 >= from && $0 <= to })
+        for file in files { covered.formUnion(indexedTimestamps(file).filter { $0 >= from && $0 <= to }) }
+        let disk = files.reduce(Int64(0)) { value, url in
             value + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
-        let queued = pending.filter { $0.key.hasPrefix("\(id)/") }.values.flatMap { $0 }
-            .reduce(Int64(0)) { $0 + Int64($1.columns.count * 2 + 20) }
-        return Stats(bytes: disk + queued, coveredSeconds: Set(records.map(\.ts)).count,
-                     firstTs: records.map(\.ts).min())
+        let queued = records.reduce(Int64(0)) { $0 + Int64($1.columns.count * 2 + 20) }
+        return Stats(bytes: disk + queued, coveredSeconds: covered.count, firstTs: covered.min())
     }
 
     func exportSegments(_ id: String, from: Int, to: Int) -> [ExportSegment] {
@@ -180,7 +229,17 @@ final class ImuSessionFileStore {
               let bucket = Int64(String(tail)) else { return false }
         let id = String(key.split(separator: "/")[0]), url = segmentFile(id, bucket)
         try? FileManager.default.createDirectory(at: sessionDirectory(id), withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: header(bucket)) }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            #if os(iOS)
+            fm.createFile(atPath: url.path, contents: header(bucket), attributes: Self.captureProtection)
+            #else
+            fm.createFile(atPath: url.path, contents: header(bucket))
+            #endif
+        }
+        #if os(iOS)
+        prepareSegmentProtection(url)
+        #endif
         guard let handle = try? FileHandle(forWritingTo: url) else { return false }
         defer { try? handle.close() }
         var written = 0
@@ -225,6 +284,12 @@ final class ImuSessionFileStore {
     private func segmentFile(_ id: String, _ bucket: Int64) -> URL { sessionDirectory(id).appendingPathComponent("imu-\(Self.utcName(bucket)).imus") }
     private func segmentFiles(_ id: String) -> [URL] { ((try? FileManager.default.contentsOfDirectory(at: sessionDirectory(id), includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "imus" }.sorted { $0.lastPathComponent < $1.lastPathComponent } }
     private func scan(_ url: URL) -> Set<Int64> { Set(decode((try? Data(contentsOf: url)) ?? Data()).map(\.ts)) }
+    private func indexedTimestamps(_ file: URL) -> Set<Int64> {
+        if let timestamps = seen[file.path] { return timestamps }
+        let timestamps = scan(file)
+        if !timestamps.isEmpty { seen[file.path] = timestamps }
+        return timestamps
+    }
     private static func bucketStart(_ ts: Int64) -> Int64 { ts >= 0 ? ts / segmentSeconds * segmentSeconds : ((ts - segmentSeconds + 1) / segmentSeconds) * segmentSeconds }
     private static func utcName(_ ts: Int64) -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"; return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts))) }
     private func int32(_ bytes: [UInt8], _ offset: Int) -> Int { Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16 | Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3]) }

@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -30,6 +31,7 @@ import com.noop.location.GpsSession
 import com.noop.location.LocationTracker
 import com.noop.notif.BatteryAlertNotifier
 import com.noop.notif.IllnessAlertNotifier
+import com.noop.testcentre.GroundTruthCollector
 import com.noop.ui.LiveConsoleReadout
 import com.noop.ui.NoopPrefs
 import com.noop.ui.appLaunchIntent
@@ -229,6 +231,10 @@ class WhoopConnectionService : Service() {
     /** The smart-alarm HR collector, alive for the life of the service. */
     private var alarmJob: Job? = null
 
+    private val captureStore by lazy { GroundTruthCollector.from(this) }
+    private var captureJob: Job? = null
+    private var captureWakeLock: PowerManager.WakeLock? = null
+
     private val ble get() = (application as NoopApplication).ble
     private val repo get() = (application as NoopApplication).repository
 
@@ -303,6 +309,24 @@ class WhoopConnectionService : Service() {
         if (!startForegroundCompat(buildNotification(ble.state.value, null))) {
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        if (captureJob == null) {
+            captureJob = scope.launch {
+                val linkReady = ble.state.map { it.historyReady && it.bonded }.distinctUntilChanged()
+                combine(captureStore.observeSnapshot(), linkReady) { session, ready ->
+                    session.takeIf { it.active } to ready
+                }.collect { (session, ready) ->
+                    val armed = ready && session != null && session.deviceId == ble.deviceId &&
+                        session.sessionId?.let(ble::startGroundTruthImuCapture) == true
+                    setCaptureWakeLock(armed)
+                    if (session == null && !NoopPrefs.backgroundConnection(this@WhoopConnectionService) &&
+                        !GpsSession.state.value.active
+                    ) {
+                        stopSelf()
+                    }
+                }
+            }
         }
 
         // Listen for the OS Bluetooth radio toggling so turning it off tears the link down at once (#314).
@@ -695,6 +719,19 @@ class WhoopConnectionService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun setCaptureWakeLock(needed: Boolean) {
+        if (needed && captureWakeLock == null) {
+            val manager = getSystemService(PowerManager::class.java)
+            captureWakeLock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NOOP:SensorRecording").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } else if (!needed) {
+            captureWakeLock?.release()
+            captureWakeLock = null
+        }
+    }
+
     /** Promote to the foreground. Returns false (rather than throwing) if the platform refuses. When
      *  [tracking] a GPS workout we add the location FGS type — Android 14+ requires it for a service
      *  that reads location in the background (the manifest declares `connectedDevice|location`). */
@@ -843,6 +880,7 @@ class WhoopConnectionService : Service() {
             runCatching { unregisterReceiver(bondStateReceiver) }
             bluetoothReceiverRegistered = false
         }
+        setCaptureWakeLock(false)
         scope.cancel()
         super.onDestroy()
     }
@@ -870,6 +908,13 @@ class WhoopConnectionService : Service() {
                     Intent(context, WhoopConnectionService::class.java),
                 )
             }
+        }
+
+        fun recordingActive(context: Context): Boolean = GroundTruthCollector.from(context).snapshot().active
+
+        /** Release an optional foreground lease only after the recorder has finished. */
+        fun stopUnlessRecording(context: Context) {
+            if (!recordingActive(context)) stop(context)
         }
 
         /** Drop the foreground promotion. The connection itself is torn down by the caller. */

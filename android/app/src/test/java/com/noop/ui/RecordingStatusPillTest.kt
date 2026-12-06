@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.ble.GroundTruthImuStatus
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -29,5 +30,16 @@ class RecordingStatusPillTest {
         for ((ms, expected) in cases) {
             assertEquals("ms=$ms", expected, formatRecordingElapsed(ms))
         }
+    }
+
+    @Test
+    fun recordingRequiresFreshRealtimeSamplesFromTheOpenSession() {
+        val waiting = GroundTruthImuStatus(sessionId = "current", requested = true, lastPacketAtMs = 10_000)
+        val receiving = waiting.copy(lastRealtimeSampleAtMs = 10_000)
+        assertEquals(SensorRecordingPhase.WAITING, SensorRecordingPhase.resolve("current", true, waiting, 10_000))
+        assertEquals(SensorRecordingPhase.WAITING, SensorRecordingPhase.resolve("other", true, receiving, 10_000))
+        assertEquals(SensorRecordingPhase.RECORDING, SensorRecordingPhase.resolve("current", true, receiving, 14_000))
+        assertEquals(SensorRecordingPhase.PAUSED, SensorRecordingPhase.resolve("current", true, receiving, 14_001))
+        assertEquals(SensorRecordingPhase.PAUSED, SensorRecordingPhase.resolve("current", false, receiving, 10_000))
     }
 }

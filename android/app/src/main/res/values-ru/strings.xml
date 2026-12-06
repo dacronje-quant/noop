@@ -2773,4 +2773,17 @@
     <string name="health_connect_write_vitals_detail">Пульс в покое, вариабельность ритма, кислород в крови и частота дыхания</string>
     <string name="health_connect_write_steps_note">Браслет лишь оценивает шаги по движению запястья, и число обычно сильно отличается от реального. Их считают WHOOP 5.0 и MG. У WHOOP 4.0 нет счётчика шагов, поэтому ничего не записывается. Мы не советуем это включать, особенно если шаги уже считает телефон или часы.</string>
     <string name="health_connect_write_stays">Если что-то выключить, новых записей не будет. То, что уже есть в Health Connect, останется.</string>
+    <string name="ground_truth_signal_recording">Запись данных датчиков</string>
+    <string name="ground_truth_waiting_motion">Ожидание данных о движении</string>
+    <string name="ground_truth_capture_paused">Запись приостановлена</string>
+    <string name="ground_truth_ready_motion">Готово к записи</string>
+    <string name="ground_truth_connect_motion">Подключите WHOOP 5/MG</string>
+    <string name="ground_truth_signal_summary">Акселерометр и гироскоп, 100 Гц</string>
+    <string name="ground_truth_diagnostics">Диагностика и экспорт истории</string>
+    <string name="ground_truth_show_signals">Показать сигналы</string>
+    <string name="ground_truth_hide_signals">Скрыть сигналы</string>
+    <string name="ground_truth_no_motion_samples">Нет данных о движении за эту секунду</string>
+    <string name="ground_truth_accelerometer">Акселерометр (g)</string>
+    <string name="ground_truth_gyroscope">Гироскоп (°/с)</string>
+    <string name="personal_advanced">Дополнительно</string>
 </resources>

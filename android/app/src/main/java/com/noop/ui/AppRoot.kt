@@ -85,6 +85,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.R
 import com.noop.analytics.FusionSource
 import androidx.compose.ui.Alignment
@@ -208,7 +209,7 @@ internal enum class Destination(
         Icons.Filled.Tune,
     ),
     TestCentre("test_centre", R.string.nav_test_centre, Icons.Filled.BugReport),
-    GroundTruthCollector("ground_truth_collector", R.string.ground_truth_title, Icons.Filled.Sensors),
+    GroundTruthCollector("ground_truth_collector", R.string.ground_truth_signal_recording, Icons.Filled.Sensors),
 
     // The "More" tab: its own navigated page (mirroring the iOS More tab) that hosts the full
     // grouped destination list. It is NOT itself in any [DrawerGroup] — it's the door to them.
@@ -425,7 +426,7 @@ object BottomBarStyleStore {
      * RECOMPOSE when it flips: a plain `NoopPrefs.coachEnabled(ctx)` read inside the bar would be a
      * snapshot taken once, and the tab would not appear or vanish until the next process start.
      */
-    var coachEnabled by mutableStateOf(true)
+    var coachEnabled by mutableStateOf(false)
         private set
 
     /**
@@ -548,18 +549,22 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
     // A 5/MG raw-data recording outlives the collector screen that started it, so the shell shows it on
     // EVERY screen. It is a topBar, not an overlay: the Scaffold measures it into `inner`, so content moves
     // down to make room instead of being covered, and nothing reflows while no session is active.
-    val recordingStartMs = rememberActiveRecordingStartMs()
+    val activeRecording = rememberActiveRecording()
     Box(Modifier.fillMaxSize().nestedScroll(autoHideScroll)) {
         Scaffold(
             containerColor = Palette.surfaceBase,
             topBar = {
-                if (recordingStartMs != null) {
+                if (activeRecording != null) {
+                    val captureLink by viewModel.live.collectAsStateWithLifecycle()
+                    val captureStatus by viewModel.ble.groundTruthImuStatus.collectAsStateWithLifecycle()
                     Box(
                         Modifier.fillMaxWidth().statusBarsPadding().padding(top = 6.dp, bottom = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         RecordingStatusPill(
-                            startedAtMs = recordingStartMs,
+                            session = activeRecording,
+                            connected = captureLink.connected && captureLink.bonded,
+                            status = captureStatus,
                             onOpen = {
                                 if (currentRoute != Destination.GroundTruthCollector.route) {
                                     nav.navigate(Destination.GroundTruthCollector.route)
@@ -975,14 +980,19 @@ private fun MoreScreen(onNavigate: (String) -> Unit) {
     // Trends / Sleep / metric detail). SharedPreferences isn't reactive; read once like the other tabs.
     val showDayCycleBackground = remember { NoopPrefs.showDayCycleBackground(context) }
     val skyBehindCards = remember { NoopPrefs.skyBehindCards(context) }
+    val primary = listOf(Destination.GroundTruthCollector, Destination.Workouts, Destination.Devices,
+        Destination.Live, Destination.BackupSync, Destination.Settings)
+    var advanced by remember { mutableStateOf(false) }
     ScreenScaffold(
         title = uiString(R.string.l10n_app_root_more_4bab2d8f),
-        subtitle = "Everything else, one tap away",
         topBackground = screenBackdropSlot(showDayCycleBackground, skyBehindCards),
         // Sky-behind-cards fills the viewport so the transparent cards reveal the sky the whole way down.
         fullBleedBackground = screenBackdropFullBleed(showDayCycleBackground, skyBehindCards),
     ) {
-        drawerGroups.forEach { group ->
+        MoreTiles(primary, onNavigate)
+        NoopButton(stringResource(R.string.personal_advanced), kind = NoopButtonKind.Secondary, fullWidth = true,
+            onClick = { advanced = !advanced })
+        if (advanced) drawerGroups.forEach { group ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Overline(
                     stringResource(group.headerRes),
@@ -990,20 +1000,27 @@ private fun MoreScreen(onNavigate: (String) -> Unit) {
                     color = Palette.textTertiary,
                 )
                 CompositionLocalProvider(LocalMoreTileTint provides moreGroupTint(group.header)) {
-                    group.items.chunked(2).forEach { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            pair.forEach { dest ->
-                                Box(Modifier.weight(1f).fillMaxHeight()) {
-                                    MoreRow(dest = dest, onClick = { onNavigate(dest.route) })
-                                }
-                            }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
+                    MoreTiles(group.items.filterNot(primary::contains), onNavigate)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreTiles(items: List<Destination>, onNavigate: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        items.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                pair.forEach { dest ->
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        MoreRow(dest = dest, onClick = { onNavigate(dest.route) })
                     }
                 }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }

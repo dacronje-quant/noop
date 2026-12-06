@@ -1,11 +1,13 @@
 import SwiftUI
 import StrandDesign
+import WhoopProtocol
 import WhoopStore
 
 /// iOS/macOS parity twin of Android's 5/MG Raw Data Collector screen.
 struct RawDataCollectorView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveState
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = RawDataSessionStore.shared
 
     @State private var exportingId: String?
@@ -18,6 +20,8 @@ struct RawDataCollectorView: View {
     @State private var historicalFrom = Date().addingTimeInterval(-3_600)
     @State private var historicalTo = Date()
     @State private var markerDraft: MarkerDraft?
+    @State private var liveSignal: ImuSessionFileStore.SignalSecond?
+    @State private var liveCoverage: String?
 
     private struct MarkerDraft: Identifiable {
         let id = UUID()
@@ -30,27 +34,54 @@ struct RawDataCollectorView: View {
 
     var body: some View {
         ScreenScaffold(
-            title: "5/MG Raw Data Collector",
-            subtitle: "Record a bounded 100 Hz motion session and export its complete timeline."
+            title: "Sensor recording"
         ) {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
-                if let active = store.active { RecordingHeroCard(startedAtMs: active.startedAtMs) }
-                coverageCard
+                if let active = store.active {
+                    RecordingHeroCard(session: active)
+                    StrandCard {
+                        VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+                            if let liveCoverage {
+                                Text(verbatim: liveCoverage).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
+                            }
+                            SensorSignalPreview(signal: liveSignal)
+                        }
+                    }
+                } else {
+                    StrandCard {
+                        VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+                            Text(live.rawCollectorReady ? "Ready to record" : "Connect a WHOOP 5/MG")
+                                .font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
+                            Text("100 Hz accelerometer and gyroscope")
+                                .font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
+                        }
+                    }
+                }
                 controls
-                historicalRangeCard
                 sessionsSection
+                DisclosureGroup("Diagnostics and historical export") {
+                    VStack(alignment: .leading, spacing: NoopMetrics.space3) {
+                        coverageCard
+                        historicalRangeCard
+                    }
+                }
             }
         }
-        .task {
-            // Restore a session after navigation/process lifecycle changes. The BLE layer rejects a
-            // duplicate arm, so this is safe when capture never stopped.
-            if let active = store.active, live.rawCollectorReady {
-                _ = model.ble.startGroundTruthRawCapture(sessionId: active.id)
-            }
+        .task(id: scenePhase == .active ? store.active?.id : nil) {
+            liveSignal = nil
+            liveCoverage = nil
+            guard scenePhase == .active else { return }
             await refreshImuCoverage()
-        }
-        .onChangeCompat(of: live.rawCollectorReady) { ready in
-            if ready, let active = store.active { _ = model.ble.startGroundTruthRawCapture(sessionId: active.id) }
+            guard let active = store.active else { return }
+            while !Task.isCancelled {
+                let from = (active.startedAtMs + 999) / 1_000
+                liveSignal = ImuSessionFileStore.shared.signalSecond(active.id, from: from, to: Int64.max)
+                if let latest = liveSignal?.timestamp {
+                    let stats = ImuSessionFileStore.shared.stats(active.id, from: Int(from), to: Int(latest))
+                    liveCoverage = String(localized: "\(stats.coveredSeconds) s captured")
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
         .confirmationDialog("Delete this session?", isPresented: Binding(
             get: { deleteCandidate != nil }, set: { if !$0 { deleteCandidate = nil } }
@@ -136,7 +167,7 @@ struct RawDataCollectorView: View {
         } else {
             NoopButton("Start raw-data session", systemImage: "record.circle", kind: .primary,
                        fullWidth: true) { start() }
-                .disabled(!live.bonded)
+                .disabled(!live.rawCollectorReady)
         }
     }
 
@@ -177,6 +208,11 @@ struct RawDataCollectorView: View {
         let coverageText = imuCoverage[session.id, default: "no complete seconds"]
         return StrandCard {
             VStack(alignment: .leading, spacing: NoopMetrics.space3) {
+                if !session.active, let end = session.endedAtMs {
+                    DisclosureGroup("View signals") {
+                        SavedSensorSignalPreview(sessionID: session.id, startMs: session.startedAtMs, endMs: end)
+                    }
+                }
                 Text(Self.range(session)).font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
                 if !session.active, let endMs = session.endedAtMs {
                     DatePicker("From", selection: Binding(
@@ -305,7 +341,7 @@ struct RawDataCollectorView: View {
     }
 
     private func start() {
-        guard let session = store.start(deviceId: model.ble.deviceId) else { return }
+        guard live.rawCollectorReady, let session = store.start(deviceId: model.ble.deviceId) else { return }
         _ = model.ble.startGroundTruthRawCapture(sessionId: session.id)
     }
 
@@ -424,5 +460,94 @@ struct RawDataCollectorView: View {
             if cursor > to { return true }
         }
         return cursor > to
+    }
+}
+
+
+private struct SavedSensorSignalPreview: View {
+    let sessionID: String
+    let startMs: Int64
+    let endMs: Int64
+    @State private var offset = 0.0
+    @State private var signal: ImuSessionFileStore.SignalSecond?
+
+    private var start: Int64 { (startMs + 999) / 1_000 }
+    private var end: Int64 { endMs / 1_000 - 1 }
+    private var selected: Int64 { start + Int64(offset.rounded()) }
+    private var selection: String { "\(sessionID)/\(start)/\(end)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+            if end > start {
+                Slider(value: $offset, in: 0...Double(end - start), step: 1) {
+                    Text("Recorded time")
+                }
+            }
+            SensorSignalPreview(signal: signal, second: end >= start ? selected : nil)
+        }
+        .task(id: selection) {
+            let latest = ImuSessionFileStore.shared.signalSecond(sessionID, from: start, to: end)
+            offset = Double((latest?.timestamp ?? start) - start)
+            signal = latest
+        }
+        .onChangeCompat(of: selected) { second in
+            signal = ImuSessionFileStore.shared.signalSecond(sessionID, from: second, to: second)
+        }
+    }
+}
+
+private struct SensorSignalPreview: View {
+    let signal: ImuSessionFileStore.SignalSecond?
+    var second: Int64? = nil
+
+    private var colors: [Color] { [StrandPalette.accent, StrandPalette.effortColor, StrandPalette.restColor] }
+
+    var body: some View {
+        if let timestamp = second ?? signal?.timestamp {
+            Text(Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .omitted, time: .standard))
+                .font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
+        }
+        if let signal {
+            HStack(spacing: NoopMetrics.space3) {
+                ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { index, axis in
+                    Text(verbatim: axis).font(StrandFont.captionNumber).foregroundStyle(colors[index])
+                }
+            }
+            trace("Accelerometer (g)", columns: signal.columns, firstAxis: 0, scale: Whoop5RawImu.accelScale)
+            trace("Gyroscope (°/s)", columns: signal.columns, firstAxis: 3, scale: Whoop5RawImu.gyroScale)
+        } else {
+            Text("No motion samples for this second").font(StrandFont.subhead)
+                .foregroundStyle(StrandPalette.textSecondary)
+        }
+    }
+
+    private func trace(_ title: LocalizedStringKey, columns: [Int16], firstAxis: Int, scale: Double) -> some View {
+        let count = Whoop5RawImu.sampleCount
+        let peak = columns[(firstAxis * count)..<((firstAxis + 3) * count)].map { abs(Double($0)) * scale }.max() ?? scale
+        let limit = max(scale, peak)
+        return VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+            Text(title).font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
+            Canvas { context, size in
+                let midY = size.height / 2
+                let baseline = Path { path in
+                    path.move(to: CGPoint(x: 0, y: midY))
+                    path.addLine(to: CGPoint(x: size.width, y: midY))
+                }
+                context.stroke(baseline, with: .color(StrandPalette.hairline))
+                for axis in 0..<3 {
+                    let values = columns[((firstAxis + axis) * count)..<((firstAxis + axis + 1) * count)]
+                    let path = Path { path in
+                        for (index, value) in values.enumerated() {
+                            let point = CGPoint(x: size.width * CGFloat(index) / CGFloat(count - 1),
+                                                y: midY - CGFloat(Double(value) * scale / limit) * midY)
+                            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                        }
+                    }
+                    context.stroke(path, with: .color(colors[axis]), lineWidth: NoopMetrics.hairlineWidth)
+                }
+            }
+            .frame(height: NoopMetrics.space8 * 2)
+            .accessibilityHidden(true)
+        }
     }
 }

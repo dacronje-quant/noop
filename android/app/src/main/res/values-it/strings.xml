@@ -2846,4 +2846,17 @@
     <string name="health_connect_write_vitals_detail">Frequenza a riposo, variabilità, ossigeno nel sangue e frequenza respiratoria</string>
     <string name="health_connect_write_steps_note">La fascia stima soltanto i passi dal movimento del polso, e il numero di solito è parecchio lontano dal vero. Li contano WHOOP 5.0 e MG. Un WHOOP 4.0 non ha un contapassi, quindi non viene scritto nulla. Non lo consigliamo, soprattutto se il tuo telefono o orologio conta già i passi.</string>
     <string name="health_connect_write_stays">Disattivando qualcosa non si aggiungono nuove voci. Ciò che è già in Health Connect resta lì.</string>
+    <string name="ground_truth_signal_recording">Registrazione sensori</string>
+    <string name="ground_truth_waiting_motion">In attesa di dati di movimento</string>
+    <string name="ground_truth_capture_paused">Registrazione in pausa</string>
+    <string name="ground_truth_ready_motion">Pronto per registrare</string>
+    <string name="ground_truth_connect_motion">Collega un WHOOP 5/MG</string>
+    <string name="ground_truth_signal_summary">Accelerometro e giroscopio a 100 Hz</string>
+    <string name="ground_truth_diagnostics">Diagnostica ed esportazione dello storico</string>
+    <string name="ground_truth_show_signals">Mostra segnali</string>
+    <string name="ground_truth_hide_signals">Nascondi segnali</string>
+    <string name="ground_truth_no_motion_samples">Nessun campione di movimento per questo secondo</string>
+    <string name="ground_truth_accelerometer">Accelerometro (g)</string>
+    <string name="ground_truth_gyroscope">Giroscopio (°/s)</string>
+    <string name="personal_advanced">Avanzate</string>
 </resources>

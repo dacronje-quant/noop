@@ -1507,7 +1507,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // for a user with background connection off AND for one with no saved strap at all, which is
         // exactly the 5/MG case, since a strap that cannot bond (#1635) never becomes the saved device
         // and so never reached this line in the first place.
-        if (!NoopPrefs.backgroundConnection(appContext)) return
+        if (!NoopPrefs.backgroundConnection(appContext) && !WhoopConnectionService.recordingActive(appContext)) return
         // APK updates tear down the old foreground service along with the old process. Re-promote it
         // on the first launch after update/restart before reconnecting, so the persistent notification
         // and long-lived connection both come back without the user toggling the setting again.
@@ -1728,7 +1728,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         activeWorkoutStore.clear()
         if (w.gpsEnabled) {
             GpsSession.stop()
-            if (!NoopPrefs.backgroundConnection(appContext)) WhoopConnectionService.stop(appContext)
+            if (!NoopPrefs.backgroundConnection(appContext)) WhoopConnectionService.stopUnlessRecording(appContext)
         }
         _lastWorkout.value = null
     }
@@ -1753,7 +1753,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // "Connected" notification would outlive the workout. With background-connection on, leave it
         // up. Done here (before the discard early-return) so an empty GPS session tears down too. (#215)
         if (w.gpsEnabled && !NoopPrefs.backgroundConnection(appContext)) {
-            WhoopConnectionService.stop(appContext)
+            WhoopConnectionService.stopUnlessRecording(appContext)
         }
         val samples = w.samples
         if (samples.size < 2 && track.size < 2) {
@@ -2361,7 +2361,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // foreground (this is a user tap), so Android 12+'s background-start rule is satisfied.
         // Onboarding auto-connects before the user has finished setup and passes promoteService=false
         // so the persistent notification doesn't appear mid-flow; it promotes once on completion.
-        if (promoteService && NoopPrefs.backgroundConnection(appContext)) {
+        if (promoteService && (NoopPrefs.backgroundConnection(appContext) ||
+                WhoopConnectionService.recordingActive(appContext))) {
             WhoopConnectionService.start(appContext)
         }
     }
@@ -2460,7 +2461,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 WhoopConnectionService.start(appContext)
             }
         } else {
-            WhoopConnectionService.stop(appContext)
+            WhoopConnectionService.stopUnlessRecording(appContext)
         }
         // Continuous HRV capture is gated on background connection (it has nothing to stream over without
         // it), so a change here re-reconciles the keep-stream want: turning background off disarms the
@@ -3229,7 +3230,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // user hasn't opted into background streaming — otherwise closing the UI would defeat the
         // foreground service. (We deliberately do NOT call ble.shutdown(): the client outlives the
         // ViewModel and is reused by the next Activity.)
-        if (!NoopPrefs.backgroundConnection(appContext)) {
+        if (!NoopPrefs.backgroundConnection(appContext) && !WhoopConnectionService.recordingActive(appContext)) {
             ble.disconnect()
         }
         // Release the HR-broadcast radio when this ViewModel goes away — the broadcast is a foreground

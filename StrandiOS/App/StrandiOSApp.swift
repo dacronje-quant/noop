@@ -392,6 +392,9 @@ struct StrandiOSApp: App {
                     await watch.pushLatest(from: model)
                 }
             } else if phase == .background {
+                if let capture = RawDataSessionStore.shared.active {
+                    _ = ImuSessionFileStore.shared.flushDevice(capture.deviceId)
+                }
                 // Re-submit on every transition because iOS may discard an old best-effort request.
                 HealthWritebackBackgroundScheduler.updateSchedule(
                     isAuthorized: health.auth == .authorized)

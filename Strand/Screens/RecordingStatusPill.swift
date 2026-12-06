@@ -67,44 +67,63 @@ private struct PulsingRecordingDot: View {
     }
 }
 
-/// The compact capsule: dot, "RECORDING", elapsed time. Tapping it opens the collector.
-struct RecordingStatusPill: View {
-    let startedAtMs: Int64
-    let action: () -> Void
-    @Environment(\.colorScheme) private var scheme
+enum SensorRecordingPhase {
+    case waiting, recording, paused
 
-    init(startedAtMs: Int64, action: @escaping () -> Void) {
-        self.startedAtMs = startedAtMs
-        self.action = action
+    @MainActor static func resolve(sessionID: String, live: LiveState, now: Date) -> Self {
+        guard live.connected && live.bonded else { return .paused }
+        guard live.rawCollectorCaptureID == sessionID, let last = live.rawCollectorLastRealtimeSampleAt else {
+            return .waiting
+        }
+        return (0...4).contains(now.timeIntervalSince(last)) ? .recording : .paused
     }
 
+    var title: LocalizedStringKey {
+        switch self {
+        case .waiting: return "Waiting for motion"
+        case .recording: return "Recording"
+        case .paused: return "Recording paused"
+        }
+    }
+
+    var tint: Color { self == .recording ? StrandPalette.recording : StrandPalette.statusWarning }
+}
+
+/// Tapping the current sensor status opens the recorder.
+struct RecordingStatusPill: View {
+    let session: RawDataSessionStore.Session
+    let action: () -> Void
+    @EnvironmentObject private var live: LiveState
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                RecordingDot()
-                Text("Recording")
-                    .font(StrandFont.overline)
-                    .tracking(StrandFont.overlineTracking)
-                    .textCase(.uppercase)
-                    .foregroundStyle(StrandPalette.textPrimary)
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let phase = SensorRecordingPhase.resolve(sessionID: session.id, live: live, now: context.date)
+            Button(action: action) {
+                HStack(spacing: NoopMetrics.space2) {
+                    if phase == .recording { RecordingDot() }
+                    Text(phase.title)
+                        .font(StrandFont.overline)
+                        .tracking(StrandFont.overlineTracking)
+                        .textCase(.uppercase)
+                        .foregroundStyle(StrandPalette.textPrimary)
                     Text(verbatim: RecordingElapsed.format(
-                        ms: RecordingElapsed.elapsedMs(since: startedAtMs, now: context.date)))
+                        ms: RecordingElapsed.elapsedMs(since: session.startedAtMs, now: context.date)))
                         .font(StrandFont.captionNumber.weight(.bold))
                         .foregroundStyle(StrandPalette.textPrimary)
                 }
+                .padding(.horizontal, NoopMetrics.space4)
+                .padding(.vertical, NoopMetrics.space2)
+                .background {
+                    Capsule()
+                        .fill(NoopVisualStyle.surface)
+                        .overlay(Capsule().fill(phase.tint.opacity(scheme == .dark ? 0.18 : 0.10)))
+                        .overlay(Capsule().strokeBorder(phase.tint.opacity(0.55), lineWidth: NoopMetrics.hairlineWidth))
+                }
+                .contentShape(Capsule())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            .background {
-                Capsule()
-                    .fill(NoopVisualStyle.surface)
-                    .overlay(Capsule().fill(StrandPalette.recording.opacity(scheme == .dark ? 0.18 : 0.10)))
-                    .overlay(Capsule().strokeBorder(StrandPalette.recording.opacity(0.55), lineWidth: 1))
-            }
-            .contentShape(Capsule())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 }
 
@@ -123,7 +142,7 @@ struct RecordingStatusHost: View {
     var body: some View {
         VStack(spacing: 0) {
             if let active = store.active {
-                RecordingStatusPill(startedAtMs: active.startedAtMs, action: onOpen)
+                RecordingStatusPill(session: active, action: onOpen)
                     .padding(.top, 4)
                     .padding(.bottom, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -134,32 +153,28 @@ struct RecordingStatusHost: View {
     }
 }
 
-/// The collector's own banner while a session records: large, red-washed, first on the screen, so the
-/// state is unmistakable on the screen that controls it as well as from the shell pill.
 struct RecordingHeroCard: View {
-    let startedAtMs: Int64
+    let session: RawDataSessionStore.Session
+    @EnvironmentObject private var live: LiveState
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            RecordingDot(size: 14)
-            Text("Recording")
-                .font(StrandFont.title2)
-                .foregroundStyle(StrandPalette.textPrimary)
-            Spacer(minLength: 8)
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let phase = SensorRecordingPhase.resolve(sessionID: session.id, live: live, now: context.date)
+            HStack(alignment: .center, spacing: NoopMetrics.space3) {
+                if phase == .recording { RecordingDot() }
+                Text(phase.title)
+                    .font(StrandFont.title2)
+                    .foregroundStyle(StrandPalette.textPrimary)
+                Spacer(minLength: NoopMetrics.space2)
                 Text(verbatim: RecordingElapsed.format(
-                    ms: RecordingElapsed.elapsedMs(since: startedAtMs, now: context.date)))
-                    .font(StrandFont.number(34))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                    ms: RecordingElapsed.elapsedMs(since: session.startedAtMs, now: context.date)))
+                    .font(StrandFont.title2.monospacedDigit())
                     .foregroundStyle(StrandPalette.textPrimary)
             }
+            .padding(NoopMetrics.space4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .noopPanel(tint: phase.tint)
+            .accessibilityElement(children: .combine)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .noopPanel(tint: StrandPalette.recording)
-        .accessibilityElement(children: .combine)
     }
 }

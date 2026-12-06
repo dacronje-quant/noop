@@ -2877,4 +2877,17 @@
     <string name="health_connect_write_vitals_detail">Fréquence cardiaque au repos, variabilité, oxygène sanguin et fréquence respiratoire</string>
     <string name="health_connect_write_steps_note">Le bracelet estime seulement les pas d\'après les mouvements de votre poignet, et le chiffre est souvent loin du compte. Les WHOOP 5.0 et MG les comptent. Un WHOOP 4.0 n\'a pas de compteur de pas, donc rien n\'est écrit. Nous ne le recommandons pas, surtout si votre téléphone ou votre montre compte déjà vos pas.</string>
     <string name="health_connect_write_stays">Si vous désactivez quelque chose, aucune nouvelle entrée n\'est ajoutée. Ce qui est déjà dans Health Connect y reste.</string>
+    <string name="ground_truth_signal_recording">Enregistrement des capteurs</string>
+    <string name="ground_truth_waiting_motion">En attente de données de mouvement</string>
+    <string name="ground_truth_capture_paused">Enregistrement en pause</string>
+    <string name="ground_truth_ready_motion">Prêt à enregistrer</string>
+    <string name="ground_truth_connect_motion">Connectez un WHOOP 5/MG</string>
+    <string name="ground_truth_signal_summary">Accéléromètre et gyroscope à 100 Hz</string>
+    <string name="ground_truth_diagnostics">Diagnostic et export de l’historique</string>
+    <string name="ground_truth_show_signals">Afficher les signaux</string>
+    <string name="ground_truth_hide_signals">Masquer les signaux</string>
+    <string name="ground_truth_no_motion_samples">Aucun échantillon de mouvement pour cette seconde</string>
+    <string name="ground_truth_accelerometer">Accéléromètre (g)</string>
+    <string name="ground_truth_gyroscope">Gyroscope (°/s)</string>
+    <string name="personal_advanced">Avancé</string>
 </resources>

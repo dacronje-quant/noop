@@ -480,6 +480,7 @@ data class GroundTruthImuStatus(
     val packets: Long = 0,
     val bytes: Long = 0,
     val lastPacketAtMs: Long? = null,
+    val lastRealtimeSampleAtMs: Long? = null,
     val note: String = "Not started",
     val diagnostics: String = "",
 )
@@ -2611,6 +2612,7 @@ class WhoopBleClient(
     @Volatile private var cmdCharacteristic: BluetoothGattCharacteristic? = null
 
     @Volatile private var groundTruthImuCommandAllowed = false
+    val supportsGroundTruthCapture: Boolean get() = connectedFamily == DeviceFamily.WHOOP5
     private var groundTruthImuSessionId: String? = null
     private var groundTruthImuStoppedAtMs = 0L
     private var unexpectedImuStopAtMs = 0L
@@ -2742,16 +2744,17 @@ class WhoopBleClient(
             val now = System.currentTimeMillis()
             val routed = ImuSessionFileStore(context).append(deviceId, ts, columns, now)
             if (!report) return
-            if (routed > 0) {
+            if (_groundTruthImuStatus.value.sessionId in routed) {
                 _groundTruthImuStatus.update {
                     it.copy(
                         packets = it.packets + 1,
                         bytes = it.bytes + frame.size,
                         lastPacketAtMs = now,
+                        lastRealtimeSampleAtMs = if (history) it.lastRealtimeSampleAtMs else now,
                         note = if (history) "Recovered IMU from history" else "Receiving realtime IMU",
                     )
                 }
-            } else {
+            } else if (routed.isEmpty()) {
                 val gap = ImuSessionFileStore(context).routingGap(deviceId, ts)
                 if (gap == null) {
                     rawImuAlreadyStored++

@@ -2,6 +2,7 @@ package com.noop.testcentre
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.core.content.FileProvider
 import com.noop.BuildConfig
@@ -14,6 +15,9 @@ import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
@@ -88,8 +92,19 @@ class GroundTruthCollector private constructor(private val context: Context) {
         exported = prefs.getBoolean("exported", false),
     )
 
+    fun observeSnapshot() = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "active" || key == "sessionId") trySend(snapshot())
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(snapshot())
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
     @Synchronized
     fun start(deviceId: String, nowMs: Long = System.currentTimeMillis()): Snapshot {
+        val current = snapshot()
+        if (current.active) return current
         val id = nowMs.toString()
         prefs.edit()
             .putBoolean("active", true)

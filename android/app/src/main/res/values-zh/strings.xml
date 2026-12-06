@@ -2848,4 +2848,17 @@
     <string name="health_connect_write_vitals_detail">静息心率、心率变异性、血氧和呼吸频率</string>
     <string name="health_connect_write_steps_note">手环只是根据手腕动作估算步数，数字通常偏差较大。WHOOP 5.0 和 MG 会计步。WHOOP 4.0 没有计步器，因此不会写入任何内容。我们不建议开启，尤其是当您的手机或手表已经在计步时。</string>
     <string name="health_connect_write_stays">关闭后不再添加新条目。已在 Health Connect 中的内容会保留。</string>
+    <string name="ground_truth_signal_recording">传感器录制</string>
+    <string name="ground_truth_waiting_motion">正在等待运动数据</string>
+    <string name="ground_truth_capture_paused">录制已暂停</string>
+    <string name="ground_truth_ready_motion">可以录制</string>
+    <string name="ground_truth_connect_motion">连接 WHOOP 5/MG</string>
+    <string name="ground_truth_signal_summary">100 Hz 加速度计和陀螺仪</string>
+    <string name="ground_truth_diagnostics">诊断和历史数据导出</string>
+    <string name="ground_truth_show_signals">查看信号</string>
+    <string name="ground_truth_hide_signals">隐藏信号</string>
+    <string name="ground_truth_no_motion_samples">此秒没有运动样本</string>
+    <string name="ground_truth_accelerometer">加速度计（g）</string>
+    <string name="ground_truth_gyroscope">陀螺仪（°/s）</string>
+    <string name="personal_advanced">高级</string>
 </resources>

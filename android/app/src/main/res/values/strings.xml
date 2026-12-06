@@ -2907,4 +2907,17 @@
     <string name="health_connect_write_vitals_detail">Resting heart rate, heart rate variability, blood oxygen and breathing rate</string>
     <string name="health_connect_write_steps_note">The strap only estimates steps from how your wrist moves, and the number is usually well off. WHOOP 5.0 and MG count them. A WHOOP 4.0 has no step counter, so nothing is written. We do not recommend this, least of all when your phone or watch already counts your steps.</string>
     <string name="health_connect_write_stays">Switching something off stops new entries. What is already in Health Connect stays there.</string>
+    <string name="ground_truth_signal_recording">Sensor recording</string>
+    <string name="ground_truth_waiting_motion">Waiting for motion</string>
+    <string name="ground_truth_capture_paused">Recording paused</string>
+    <string name="ground_truth_ready_motion">Ready to record</string>
+    <string name="ground_truth_connect_motion">Connect a WHOOP 5/MG</string>
+    <string name="ground_truth_signal_summary">100 Hz accelerometer and gyroscope</string>
+    <string name="ground_truth_diagnostics">Diagnostics and historical export</string>
+    <string name="ground_truth_show_signals">View signals</string>
+    <string name="ground_truth_hide_signals">Hide signals</string>
+    <string name="ground_truth_no_motion_samples">No motion samples for this second</string>
+    <string name="ground_truth_accelerometer">Accelerometer (g)</string>
+    <string name="ground_truth_gyroscope">Gyroscope (°/s)</string>
+    <string name="personal_advanced">Advanced</string>
 </resources>
