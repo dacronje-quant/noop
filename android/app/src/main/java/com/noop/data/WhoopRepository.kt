@@ -1506,26 +1506,14 @@ class WhoopRepository(
                                      limit: Int = DEFAULT_LIMIT,
                                      unlabelledAliasOfWhoop5: Boolean = false): List<RrInterval> = transactor.run {
         // A WHOOP 4 reads its labelled type-47 history OR its unlabelled standard-BLE feed, never both
-        // spliced together: they overlap, and the pair over-counts coverage the same way two Oura
-        // channels did.
-        //
-        // A ring record served twice is stored twice: each connection anchors on its own SyncTime, so
-        // the second copy lands a second or two off the first and misses the row key instead of
-        // colliding with it (#2456). Collapsed HERE rather than at one scorer, so every SCORING reader
-        // agrees: the damage shows up as a coverage over-count, and coverage is computed from this read.
-        //
-        // `rawRrIntervalsForDevice` above deliberately does NOT collapse and still shows both copies.
-        // That is the point of a raw export, and it is the evidence the duplication was diagnosed from,
-        // so a diagnostic export and the app can legitimately disagree on beat counts.
-        OuraRedrainCollapse.withoutRedrainedRuns(
-            when {
-                isWhoop5RrSource(deviceId, unlabelledAliasOfWhoop5) ->
-                    dao.whoop5RrIntervals(deviceId, from, to, limit)
-                isWhoop4RrSource(deviceId) || dao.hasWhoop4HistoricalRrSource(deviceId) ->
-                    dao.whoop4RrIntervals(deviceId, from, to, limit)
-                else -> dao.rrIntervals(deviceId, from, to, limit)
-            }
-        )
+        // spliced together: they overlap, and the pair over-counts coverage.
+        when {
+            isWhoop5RrSource(deviceId, unlabelledAliasOfWhoop5) ->
+                dao.whoop5RrIntervals(deviceId, from, to, limit)
+            isWhoop4RrSource(deviceId) || dao.hasWhoop4HistoricalRrSource(deviceId) ->
+                dao.whoop4RrIntervals(deviceId, from, to, limit)
+            else -> dao.rrIntervals(deviceId, from, to, limit)
+        }
     }
 
     /** Whether the device registry CONFIRMS this owner is a WHOOP 4, so its type-47 history is scorable. */

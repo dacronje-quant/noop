@@ -99,11 +99,6 @@ class ExperimentalDriversTest {
     }
 
     @Test
-    fun recogniseOura() {
-        assertEquals(ExperimentalBrand.OURA, ExperimentalBrand.recognise("Oura Ring"))
-    }
-
-    @Test
     fun unknownNameIsNull() {
         // A Polar HR strap is the GENERIC path, not this experimental tier.
         assertNull(ExperimentalBrand.recognise("Polar H10"))
@@ -112,8 +107,7 @@ class ExperimentalDriversTest {
     }
 
     @Test
-    fun onlyOuraCannotStreamLive() {
-        assertFalse(ExperimentalBrand.OURA.canStreamLiveHR)
+    fun everyExperimentalBrandCanStreamLive() {
         assertTrue(ExperimentalBrand.AMAZFIT.canStreamLiveHR)
         assertTrue(ExperimentalBrand.MI_BAND.canStreamLiveHR)
         assertTrue(ExperimentalBrand.GARMIN.canStreamLiveHR)

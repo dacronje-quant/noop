@@ -3,7 +3,6 @@ import Combine
 import StrandAnalytics
 import WhoopProtocol
 import WhoopStore
-import OuraProtocol
 
 /// Observable snapshot of the live connection + biometric state, driven by FrameRouter
 /// (from decoded frames) and BLEManager (from CoreBluetooth callbacks).
@@ -50,11 +49,11 @@ public final class LiveState: ObservableObject {
     /// per-connection guards (`connectHandshakeDone`, the cmd-notify-confirmed flag) reset on disconnect,
     /// so the next connection can bump this again.
     @Published public var connectSettled: Int = 0
-    /// True ONLY when a non-WHOOP live source (currently the Oura ring) is actively streaming live HR.
+    /// True ONLY when a non-WHOOP live source is actively streaming live HR.
     /// This is the green "STREAMING" signal for sources that have no WHOOP-style encrypted bond: it is
     /// DELIBERATELY separate from `bonded`, which carries WHOOP encrypted-bond + buzz semantics (it gates
-    /// haptics in AppModel / BreathingView) and must not be set by the Oura path. The menu-bar pill reads
-    /// this to show STREAMING for a live ring while leaving the WHOOP bonded logic untouched. The owning
+    /// haptics in AppModel / BreathingView) and must not be set by a non-WHOOP path. The menu-bar pill reads
+    /// this to show STREAMING for such a source while leaving the WHOOP bonded logic untouched. The owning
     /// source sets it true in its streaming branch and false at every teardown (stop / needs-pairing /
     /// radio-off / connect-fail / disconnect). Twin of the Android LiveState.streamingLiveHR.
     @Published public var streamingLiveHR: Bool = false
@@ -143,19 +142,6 @@ public final class LiveState: ObservableObject {
     /// Do not infer [charging] from this value. Event 109 proves pack PRESENCE and charge, not that current
     /// is flowing; the strap's BATTERY_LEVEL gauge remains the charging authority (#1935).
     @Published public var packSocPct: Double? = nil
-
-    /// The Oura ring's current wear/charge state (nil for non-Oura straps or before any evidence this
-    /// session). Driven by OuraLiveSource from the live-HR push + the ring's STATE charger strings: a live
-    /// beat only comes from a finger (`.worn`); "chg. detected"/"stopped" bracket `.charging`; a silent
-    /// live-HR stream drops to `.off` (removed). Lets the Live view show On wrist / Off wrist.
-    @Published public var ouraWearState: OuraWearState? = nil
-
-    /// The RING's own charge, when a ring is the live source. Separate from [batteryPct], which is the
-    /// WHOOP's, because `LiveState` is ONE object both sources write into: a bonded WHOOP beside a
-    /// streaming ring leaves the WHOOP's charge sitting in `batteryPct`, and a console that reads it
-    /// while a ring is the active device reports the wrong band's battery under the right band's name.
-    /// That is #2075, where a ring on 93% displayed the strap's 72%. Nil when no ring has reported.
-    @Published public var ouraBatteryPct: Int? = nil
 
     /// Whether the ACTIVE device is a WHOOP, published so a readout can answer "whose charge is this"
     /// without observing `AppModel`.
@@ -781,8 +767,6 @@ public final class LiveState: ObservableObject {
         recentGravitySamples.removeAll()
         clearStrapRange()                 // a stale clock-drift window must not outlive the link either
         lastFrameAtUnix = nil             // #987: a stale "last frame" freshness must not outlive it either
-        ouraWearState = nil               // a stale worn/charging badge must not outlive the link either
-        ouraBatteryPct = nil              // nor a stale ring charge (#2075)
         packSocPct = nil                  // nor an attached pack's charge
     }
 
@@ -1158,7 +1142,7 @@ public final class LiveState: ObservableObject {
             with: "whoop-$1…", options: .regularExpression)
         // #2092: an Oura device id (`oura-<serial>`) is the same #1303 gap for the OTHER brand — neither
         // rule above catches it, since the prefix isn't "whoop-". Exact same shape (3-character prefix +
-        // `…`, matching `OuraSerialIdentity.logSafe`) and the same `-noop`-suffix-preserving pair, since
+        // `…`) and the same `-noop`-suffix-preserving pair, since
         // `DeviceRegistryStore.computedSuffix` is brand-agnostic — an Oura device gets a `oura-<serial>
         // -noop` sibling the same way a WHOOP strap does. Applied AFTER the WHOOP rules but that ordering
         // is not load-bearing: the two prefixes never overlap. Kotlin twin in `redactStrapLogPii`.
@@ -1226,10 +1210,9 @@ public final class LiveState: ObservableObject {
 /// What the Live Console should read out, given WHICH device is active.
 ///
 /// `LiveState` is one object that every live source writes into, so "is this field populated" is not the
-/// same question as "does this field describe the device on screen". A bonded WHOOP sitting beside a
-/// streaming Oura ring leaves every WHOOP-only field truthful-looking while the console is naming the
-/// ring, which is #2075: the ring's own 93% was decoded and held, and the strap's stale 72% was what got
-/// drawn under "Oura Ring 5".
+/// same question as "does this field describe the device on screen". A bonded WHOOP sitting beside
+/// another streaming source leaves every WHOOP-only field truthful-looking while the console is naming
+/// the other device (#2075).
 ///
 /// Pure and shared so the Apple and Android consoles cannot answer it differently.
 public enum LiveConsoleReadout {
@@ -1249,22 +1232,10 @@ public enum LiveConsoleReadout {
         return SourceIdentity.isWhoop(active)
     }
 
-    /// Whether the ACTIVE registry device is an Oura ring (#2305).
-    ///
-    /// The OPPOSITE default to `activeIsWhoop`: false when the registry has not opened or the active row is
-    /// not resolvable. The ring-only affordances this gates (the ring status line, "Reconnect ring") have
-    /// no WHOOP-first tone to keep; showing them for an unknown device would offer a reconnect that
-    /// reaches nothing. A device that is neither (Polar, Garmin, …) is neither — it gets the Devices row.
-    public static func activeIsOura(devices: [PairedDevice], activeId: String?) -> Bool {
-        guard let activeId, let active = devices.first(where: { $0.id == activeId }) else { return false }
-        return active.brand.caseInsensitiveCompare(ExperimentalBrand.oura.displayBrand) == .orderedSame
-    }
-
     /// The charge to show for the ACTIVE device, or nil to show nothing.
     ///
-    /// A non-WHOOP active device never falls back to the WHOOP's charge. Showing nothing is the honest
-    /// answer when a ring has not reported yet; showing the strap's number would be a confident lie, and
-    /// it is the exact shape of the reported bug.
+    /// A non-WHOOP active device never falls back to the WHOOP's charge: showing the strap's number under
+    /// another device's name would be a confident lie. `ringPct` is that device's own reported charge, if any.
     public static func batteryPercent(activeIsWhoop: Bool, whoopPct: Double?, ringPct: Int?) -> Int? {
         // ROUNDS, and deliberately. The surfaces this replaced disagreed: Devices and the widget rounded,
         // the Live Console truncated, so a strap on 72.6% read 73 on one screen and 72 on another. One

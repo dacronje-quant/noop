@@ -200,17 +200,6 @@ class SourceCoordinatorAdoptionTest {
         scope = CoroutineScope(Dispatchers.Unconfined),
     )
 
-    private fun ouraAdoptionCoordinatorOver(dao: FakeRegistryDao): SourceCoordinator = SourceCoordinator(
-        context = null,
-        registry = registryWith(dao),
-        repository = null,
-        liveSink = { _, _ -> },
-        startWhoop = {},
-        stopWhoop = {},
-        scope = CoroutineScope(Dispatchers.Unconfined),
-        migrateOuraInstallKey = { _, _ -> },
-    )
-
     @Test
     fun awaitedReconcileReturnsTrueAfterSuccessIncludingSameId() = runBlocking {
         val dao = FakeRegistryDao().apply {
@@ -240,32 +229,6 @@ class SourceCoordinatorAdoptionTest {
             coordinator.reconcileActiveDevice("polar-b"),
         )
         assertEquals("a failed switch must never publish its requested id", "whoop-a", coordinator.activeDeviceId.value)
-    }
-
-    @Test
-    fun ouraSerialAdoptionPublishesReconciledStableId() = runBlocking {
-        val transientId = "oura-transient-address"
-        val stableId = "oura-S12345678"
-        val dao = FakeRegistryDao().apply {
-            // The direct adoption callback is under test. A liveBLE-shaped row keeps this plain-JVM
-            // harness off Android BLE while exercising the real registry re-key + internal reconcile.
-            devices[transientId] = whoopRow(transientId, peripheralId = "AA:BB:CC:DD:EE:01")
-        }
-        val coordinator = ouraAdoptionCoordinatorOver(dao)
-        assertTrue(coordinator.reconcileActiveDevice(transientId))
-        assertEquals(transientId, coordinator.activeDeviceId.value)
-
-        SourceCoordinator::class.java
-            .getDeclaredMethod("adoptOuraSerial", String::class.java, String::class.java)
-            .apply { isAccessible = true }
-            .invoke(coordinator, transientId, "S12345678")
-
-        assertEquals(stableId, dao.activeDeviceId())
-        assertEquals(
-            "the Oura-internal A→S path must reach the same success-only publication as UI selection",
-            stableId,
-            coordinator.activeDeviceId.value,
-        )
     }
 
     @Test

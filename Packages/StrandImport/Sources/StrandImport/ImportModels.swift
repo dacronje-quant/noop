@@ -11,9 +11,8 @@ public enum DataSourceKind: String, Sendable, Codable, Equatable, CaseIterable {
     /// on-device SQLite store (`DataBase/<user_id>/de/<user_id>.db`). Account-free,
     /// fully offline: NOOP reads the file the user already owns.
     case xiaomiBand
-    /// Oura Ring — the user's own Account data export (JSON), imported from the file
-    /// Oura hands them. Sleep periods + daily readiness/activity → daily metrics + sleep
-    /// sessions. Fully offline, no Oura cloud/API.
+    /// Legacy provenance tag for rows imported from an Oura account export before Oura support was
+    /// removed. Nothing writes it any more; kept so existing rows still decode.
     case ouraImport
     /// Fitbit — the user's own Google Takeout → Fitbit JSON export (per-day sleep /
     /// resting_heart_rate / steps / heart_rate files). Fully offline, no Fitbit/Google API.
@@ -455,13 +454,12 @@ public struct XiaomiImportResult: Sendable, Equatable {
     }
 }
 
-// MARK: - Wearable file-export import (Oura / Fitbit / Garmin own-data exports)
+// MARK: - Wearable file-export import (Fitbit / Garmin own-data exports)
 
 /// Which third-party wearable an export came from. Used to pick the right parser and to
-/// tag every imported row with an honest per-source label (`oura-import` / `fitbit-import` /
-/// `garmin-import`), so the UI never confuses Oura/Fitbit/Garmin data with WHOOP's.
+/// tag every imported row with an honest per-source label (`fitbit-import` / `garmin-import`), so the
+/// UI never confuses Fitbit/Garmin data with WHOOP's.
 public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
-    case oura
     case fitbit
     case garmin
 
@@ -469,7 +467,6 @@ public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
     /// `"my-whoop"` / `"apple-health"` / `"xiaomi-band"`). Honest: imported, not live.
     public var sourceId: String {
         switch self {
-        case .oura:   return "oura-import"
         case .fitbit: return "fitbit-import"
         case .garmin: return "garmin-import"
         }
@@ -478,7 +475,6 @@ public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
     /// Human label for the import summary / Data Source card.
     public var displayName: String {
         switch self {
-        case .oura:   return "Oura"
         case .fitbit: return "Fitbit"
         case .garmin: return "Garmin"
         }
@@ -486,7 +482,6 @@ public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
 
     public var dataSourceKind: DataSourceKind {
         switch self {
-        case .oura:   return .ouraImport
         case .fitbit: return .fitbitImport
         case .garmin: return .garminImport
         }

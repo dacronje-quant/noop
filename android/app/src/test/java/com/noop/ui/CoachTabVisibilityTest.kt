@@ -46,12 +46,11 @@ class CoachTabVisibilityTest {
 }
 
 /**
- * The stored default, which is the invariant that actually matters on upgrade.
+ * The stored default. This personal build hides the Coach tab until it is switched on, so an install
+ * that never touched the toggle must read OFF.
  *
- * Separate from the filter tests because it needs a Context. The first version of this asserted
- * `BottomBarStyleStore.coachEnabled`, which is an in-memory singleton seeded to true -- that passes
- * whatever the PREF does, so it would not have noticed the one mistake worth catching here: a pref
- * default of false, which silently removes the Coach tab from every existing install on upgrade.
+ * Separate from the filter tests because it needs a Context, and it asserts the PREF rather than
+ * `BottomBarStyleStore.coachEnabled`, an in-memory singleton that would pass whatever the pref does.
  */
 @RunWith(RobolectricTestRunner::class)
 class CoachEnabledPrefDefaultTest {
@@ -59,9 +58,9 @@ class CoachEnabledPrefDefaultTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
 
     @Test
-    fun `an install that never touched the toggle has coach enabled`() {
+    fun `an install that never touched the toggle has coach disabled`() {
         NoopPrefs.of(context).edit().remove(NoopPrefs.KEY_COACH_ENABLED).commit()
-        assertTrue("unset must read as ON, or upgrades lose the tab", NoopPrefs.coachEnabled(context))
+        assertFalse("unset must read as OFF in the personal build", NoopPrefs.coachEnabled(context))
     }
 
     @Test

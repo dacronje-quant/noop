@@ -5,7 +5,6 @@ import com.noop.data.EventRow
 import com.noop.data.GravitySample
 import com.noop.data.V18AuxRow
 import com.noop.data.HrSample
-import com.noop.data.OuraRespScale
 import com.noop.data.SkinTempSample
 import com.noop.data.Spo2Sample
 import com.noop.data.RespSample
@@ -287,6 +286,9 @@ object AnalyticsEngine {
      */
     const val VENDOR_RESP_MIN_SPAN_S = 3_600L
 
+    /** Vendor respiration rows are stored as integer milli-breaths/min; this converts them back. */
+    const val VENDOR_RESP_MILLI_BPM_PER_BPM = 1000.0
+
     /**
      * The night's respiratory rate (breaths/min) from a strap's OWN per-window rate rows, or null when
      * the night has too little of it to summarise. Pure → unit-testable, and byte-twinned in Swift.
@@ -311,7 +313,7 @@ object AnalyticsEngine {
         val first = inSession.minOfOrNull { it.ts } ?: return null
         val last = inSession.maxOfOrNull { it.ts } ?: return null
         if (last - first < VENDOR_RESP_MIN_SPAN_S) return null
-        val median = HrvAnalyzer.median(inSession.map { OuraRespScale.breathsPerMin(it.raw) })
+        val median = HrvAnalyzer.median(inSession.map { it.raw / VENDOR_RESP_MILLI_BPM_PER_BPM })
         return if (median in SleepStager.respPlausibleRangeBpm) median else null
     }
 
@@ -335,8 +337,8 @@ object AnalyticsEngine {
         hr: List<HrSample> = emptyList(),
         rr: List<RrInterval> = emptyList(),
         resp: List<RespSample> = emptyList(),
-        // The strap's OWN per-window respiratory RATE rows, when it measures one (the Oura ring's 0x6A
-        // `breath`, stored in milli-bpm — see [com.noop.data.OuraRespScale]). Kept separate from [resp]
+        // The device's OWN per-window respiratory RATE rows, when it measures one (stored in milli-bpm,
+        // see [VENDOR_RESP_MILLI_BPM_PER_BPM]). Kept separate from [resp]
         // on purpose: [resp] is the WHOOP raw respiration ADC WAVEFORM the stager peak-detects, a
         // different quantity that must never be pooled with a rate. Empty for every WHOOP night, which
         // therefore scores exactly as before.
@@ -1234,48 +1236,6 @@ object AnalyticsEngine {
      * `AnalyticsEngine.spo2SingleChannelPlausible` (kept in sync manually).
      */
     internal val SPO2_SINGLE_CHANNEL_PLAUSIBLE = 50..110
-
-    /**
-     * Nightly **ceiling@100** mean of the Oura ring's own decoded SpO2 (`Spo2Sample.red`, `0x6F`) over
-     * the detected in-bed [sessions], paired with the sample count it rests on — or null when no
-     * plausible sample fell inside any span. Oura twin of [nightlySpo2CandidateMean] above; queue 11a's
-     * starting transform.
-     *
-     * WHY CEILING@100, NOT RAW OR THE OFFSET+CLAMP FIT. `0x6F`'s raw wire mean carries a consistent
-     * positive bias — 20-48% of samples on a contamination-clean night read above the physical 100%
-     * ceiling (OURA_PROTOCOL.md §6.5.0.1) — so the raw mean is the ONE transform that has missed the Oura
-     * app's own displayed value on every full-tier paired night measured so far (1/3 as of 2026-08-22,
-     * see §6.5.0). `min(sample, 100)` applied PER-SAMPLE before averaging (a clamp on the aggregate mean
-     * is a different, wrong number) has round-matched the app's displayed value on all 3 of those nights.
-     * Not a validated calibration (n=3, only the rounded integer) — per the derived-biosignal rule
-     * (CLAUDE.md), this ships the same way `spo2_candidate_82` ships: diagnostic-only, gated behind the
-     * display toggle, never written to `spo2Pct`, never scored.
-     *
-     * Gated to [SPO2_SINGLE_CHANNEL_PLAUSIBLE] (50..110) BEFORE the ceiling is applied, so a contaminated
-     * row (down to -1016) cannot drag the mean down — the ceiling alone only guards the top of the range.
-     *
-     * The mean is ROUNDED (`roundToInt()`), not floored — same fix, same reasoning, as
-     * [nightlySpo2CandidateMean] just above (found 2026-08-24 comparing a live-persisted 08-23/24 row
-     * against the Oura app: the transform's precise mean, 97.97, round-matched the app's 98%, but the
-     * shipped `sum / kept` integer division floored it to 97, a spurious miss). Byte-parity twin of the
-     * Swift `nightlySpo2CeilingMean`.
-     */
-    internal fun nightlySpo2CeilingMean(
-        sessions: List<DetectedSleep>,
-        spo2: List<Spo2Sample>,
-    ): Pair<Int, Int>? {
-        if (sessions.isEmpty() || spo2.isEmpty()) return null
-        var sum = 0L
-        var kept = 0
-        for (s in spo2) {
-            if (s.red !in SPO2_SINGLE_CHANNEL_PLAUSIBLE) continue
-            if (sessions.none { s.ts in it.start..it.end }) continue
-            sum += minOf(s.red, 100)
-            kept += 1
-        }
-        if (kept == 0) return null
-        return Pair((sum.toDouble() / kept.toDouble()).roundToInt(), kept)
-    }
 
     /**
      * #1169 SHADOW METRIC: the primary-session MEAN resting HR — window each detected sleep session's HR

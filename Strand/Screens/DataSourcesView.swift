@@ -28,21 +28,12 @@ struct DataSourcesView: View {
     @State private var activityFileImporting = false
     @State private var activityFileSummary: String?
     @State private var activityFileFailed = false
-    // Wearable export (Oura / Fitbit / Garmin own-data export) import state — same lightweight,
+    // Wearable export (Fitbit / Garmin own-data export) import state — same lightweight,
     // self-contained pattern: parse the file, upsert daily metrics + sleep sessions under the brand's
     // own source, refresh. The brand's own scores are stored as reference only, never NOOP scores.
     @State private var wearableImporting = false
     @State private var wearableSummary: String?
     @State private var wearableFailed = false
-    #if OURA_CLOUD_IMPORT
-    // Oura history import (compiled in ONLY with OURA_CLOUD_IMPORT): a one-time, user-initiated,
-    // foreground OAuth + backfill of the user's own history over the Oura API, as an alternative to
-    // the manual "Oura / Fitbit / Garmin export" file above. `OuraConnectModel` takes
-    // `repo: Repository` as a call-time parameter (not at construction) — `repo` is an
-    // `@EnvironmentObject`, unavailable until after this view's `init()` runs, so storing it at
-    // `@StateObject` construction time would either fail to compile or crash at runtime.
-    @StateObject private var oura = OuraConnectModel()
-    #endif
     // "Remove Apple Health imported data" (ah-delete #616): a destructive escape hatch that purges every
     // row stored under the "apple-health" source via DeviceRegistryStore.deleteAllData. Two-step (a
     // confirmation alert) since it can't be undone. Local to this screen; no live strap data is touched.
@@ -83,7 +74,7 @@ struct DataSourcesView: View {
                        subtitle: "Everything stays on \(Platform.deviceNounPhrase). Bring your history in once, then it's yours.",
                        onRefresh: { await repo.refresh() },
                        // PERF: a ten-card import/source column (WHOOP, Apple Health, Xiaomi, nutrition,
-                       // lifting, activity files, wearables, Oura cloud, broadcast-out, live strap). The LazyVStack
+                       // lifting, activity files, wearables, broadcast-out, live strap). The LazyVStack
                        // path is byte-identical layout. The cards stay in their inner VStack(sectionSpacing)
                        // for pixel-identical spacing, so the lazy win is partial until they're promoted to
                        // direct children. NOTE: this screen still observes `LiveState` for the broadcaster
@@ -98,9 +89,6 @@ struct DataSourcesView: View {
                 liftingCard.staggeredAppear(index: 4)
                 activityFileCard.staggeredAppear(index: 5)
                 wearableCard.staggeredAppear(index: 6)
-                #if OURA_CLOUD_IMPORT
-                ouraCloudCard.staggeredAppear(index: 7)
-                #endif
                 broadcastHrCard.staggeredAppear(index: 8)
                 liveCard.staggeredAppear(index: 9)
             }
@@ -283,9 +271,9 @@ struct DataSourcesView: View {
     }
 
     private var wearableCard: some View {
-        card(title: String(localized: "Oura / Fitbit / Garmin export"), icon: "figure.mind.and.body",
+        card(title: String(localized: "Fitbit / Garmin export"), icon: "figure.mind.and.body",
              tint: StrandPalette.metricPurple,
-             subtitle: String(localized: "Import your own data export from Oura, Fitbit or Garmin: sleep, resting heart rate, HRV, steps and more, where the export has them. Download it from the brand's app (Oura: Account → Export Data; Fitbit: Google Takeout; Garmin: Export Your Data), then choose the file here. Fully offline; nothing leaves \(Platform.deviceNounPhrase). Each brand's own readiness or sleep score is kept for reference only. Your scores stay yours.")) {
+             subtitle: String(localized: "Import your own data export from Fitbit or Garmin: sleep, resting heart rate, HRV, steps and more, where the export has them. Download it from the brand's app (Fitbit: Google Takeout; Garmin: Export Your Data), then choose the file here. Fully offline; nothing leaves \(Platform.deviceNounPhrase). Each brand's own readiness or sleep score is kept for reference only. Your scores stay yours.")) {
             HStack(spacing: NoopMetrics.space3) {
                 Button { presentImporter(.wearable) } label: {
                     Label(wearableImporting ? "Importing…" : "Choose export…", systemImage: "tray.and.arrow.down")
@@ -300,40 +288,6 @@ struct DataSourcesView: View {
             }
         }
     }
-
-    #if OURA_CLOUD_IMPORT
-    /// Oura history import: a one-time, user-initiated, foreground OAuth + API backfill of the user's
-    /// own history — an *import* in the same family as the export-file importers above, not a sync
-    /// (nothing runs in the background, on a timer, or at launch). `oura.connectAndImport(repo:)`/
-    /// `disconnect(repo:)` take `repo` at call time (see the `@StateObject` declaration's note)
-    /// rather than storing it in `OuraConnectModel` at construction.
-    private var ouraCloudCard: some View {
-        card(title: String(localized: "Oura history import"), icon: "circle.circle", tint: StrandPalette.metricPurple,
-             subtitle: String(localized: "A one-time import of your own Oura history over the Oura API. Runs only when you tap it.")) {
-            VStack(alignment: .leading, spacing: 8) {
-                if oura.isConnected {
-                    HStack {
-                        Button { oura.connectAndImport(repo: repo) } label: { Label("Import again", systemImage: "arrow.clockwise") }
-                            .buttonStyle(NoopButtonStyle(.primary))
-                        Button(role: .destructive) { oura.disconnect(repo: repo) } label: { Label("Forget Oura access", systemImage: "xmark.circle") }
-                            .buttonStyle(NoopButtonStyle(.destructive))
-                    }.disabled(oura.busy)
-                } else {
-                    Button { oura.connectAndImport(repo: repo) } label: {
-                        Label(oura.busy ? "Working…" : "Import your Oura history", systemImage: "square.and.arrow.down")
-                    }
-                    .buttonStyle(NoopButtonStyle(.primary))
-                    .disabled(oura.busy || !oura.isConfigured)
-                    if !oura.isConfigured {
-                        Text("Add your Oura app credentials to OuraSecrets.xcconfig to enable this.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                if let s = oura.statusText { Text(s).font(.caption).foregroundStyle(.secondary) }
-            }
-        }
-    }
-    #endif // OURA_CLOUD_IMPORT
 
     private func presentImporter(_ target: ImportTarget) {
         importTarget = target
@@ -648,7 +602,7 @@ struct DataSourcesView: View {
         }
     }
 
-    /// Parse a user's own Oura / Fitbit / Garmin data export and upsert it under the brand's own source
+    /// Parse a user's own Fitbit / Garmin data export and upsert it under the brand's own source
     /// (daily metrics + sleep sessions + reference-only metric series). The brand's own readiness/sleep
     /// score is NEVER mapped to a NOOP Charge/Effort/Rest — NOOP recomputes its own from the raw inputs.
     private func importWearable(url: URL) {
@@ -805,7 +759,7 @@ struct DataSourcesView: View {
                 let fit = UTType(filenameExtension: "fit") ?? .data
                 return [gpx, tcx, fit, .xml, .data]
             case .wearable:
-                // Oura is a single .json; Fitbit (Google Takeout) and Garmin (GDPR) are .zip bundles.
+                // Fitbit (Google Takeout) and Garmin (GDPR) are .zip bundles.
                 // On macOS an unzipped folder is also accepted. The importer sniffs the brand by content.
                 #if os(macOS)
                 return [.json, .zip, .folder, .data]

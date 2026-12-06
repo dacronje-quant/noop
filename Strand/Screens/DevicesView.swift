@@ -2,7 +2,6 @@ import SwiftUI
 import StrandDesign
 import StrandAnalytics   // ConnectionReadout - the #987 clock-latch / RTC-epoch readout parsers
 import WhoopStore
-import OuraProtocol
 import WhoopProtocol   // Whoop5Ecg.WristSelection — the MG ECG wrist-selection step
 
 // MARK: - Devices
@@ -189,14 +188,14 @@ private struct DevicesContent: View {
                     // Reboot in flight + link currently down → "Reconnecting…" (#166).
                     isReconnecting: device.status == .active && live.rebootInProgress && !live.connected,
                     // The live battery belongs to whichever device is ACTIVE + connected. A WHOOP, a
-                    // generic strap and an FTMS machine all funnel into live.batteryPct, but an Oura ring
-                    // does NOT: it reports its own charge, so an active ring row used to draw the strap's
-                    // stale number under the ring's name (#2075). Asked PER ROW rather than of the active
-                    // device, which is the stronger question and the one this loop can actually answer.
+                    // generic strap and an FTMS machine all funnel into live.batteryPct, but another
+                    // brand's row must never draw the strap's stale number under its own name (#2075).
+                    // Asked PER ROW rather than of the active device, which is the stronger question and
+                    // the one this loop can actually answer.
                     liveBatteryPct: (device.status == .active && live.connected)
                         ? LiveConsoleReadout.batteryPercent(
                             activeIsWhoop: SourceCoordinator.isWhoop(device),
-                            whoopPct: live.batteryPct, ringPct: live.ouraBatteryPct)
+                            whoopPct: live.batteryPct, ringPct: nil)
                         : nil,
                     liveBatteryMv: (device.status == .active && live.connected) ? live.batteryMv : nil,
                     livePackSocPct: (device.status == .active && live.connected
@@ -209,7 +208,7 @@ private struct DevicesContent: View {
                     // nil — mid-handshake, or a connection that hasn't re-read GET_HELLO/REPORT_VERSION_INFO
                     // yet this session. Without this the "· FW x" blanks out while actively connected. The
                     // persisted fallback is WHOOP-only: "noop.lastFirmware" is written solely from a WHOOP
-                    // handshake, so a non-WHOOP active device (Oura) must NOT inherit it. Single last-connected-
+                    // handshake, so a non-WHOOP active device must NOT inherit it. Single last-connected-
                     // strap key, so a not-yet-connected active strap can briefly show the other strap's build on
                     // a multi-WHOOP install until it republishes. Twin of Android.
                     // #1633 follow-up: resolve against THIS device, never the last strap to connect. The old
@@ -412,7 +411,7 @@ private struct DevicesContent: View {
         .confirmationDialog("Pick a new active strap",
                             isPresented: $pickNewActive,
                             titleVisibility: .visible) {
-            // I-1: import sources (Oura cloud import, file imports) are excluded — they're data
+            // I-1: import sources (file imports) are excluded — they're data
             // partitions, not live devices, and must never be offered as an active-strap candidate.
             ForEach(activatableDevices) { device in
                 Button(device.displayName) { registry.setActive(device.id) }
@@ -481,9 +480,8 @@ private struct DevicesContent: View {
     /// (invariant I2). Pairwise (the first two WHOOP straps). Reads each strap by its own `deviceId` —
     /// never the hardcoded `my-whoop` (see #1304).
     private func loadStrapCompare() async {
-        // WHOOP or Oura — the sources that bank comparable dailies. Cross-source (Oura vs WHOOP) is exactly
-        // what the fusion tolerances are for; a plain HR strap has no dailies and self-excludes below.
-        let comparable = activeDevices.filter { SourceCoordinator.isWhoop($0) || $0.id.hasPrefix("oura-") }
+        // WHOOP straps bank comparable dailies; a plain HR strap has no dailies and self-excludes below.
+        let comparable = activeDevices.filter { SourceCoordinator.isWhoop($0) }
         guard comparable.count >= 2, let store = await model.repo.storeHandle() else { strapCompare = nil; return }
         let a = comparable[0], b = comparable[1]
         // Read both straps concurrently — the production store is a DatabasePool, so the two reads run in
@@ -817,19 +815,7 @@ private struct DeviceCard: View {
                             .foregroundStyle(StrandPalette.textSecondary)
                     }
                     Spacer()
-                    // Locally-adopted Oura is Beta: a non-dot Beta chip sits beside the usual state pill.
-                    if device.sourceKind == .oura {
-                        StatePill("Beta", tone: .warning, showsDot: false)
-                    }
                     statePill
-                }
-
-                // Honest local-takeover state row for an adopted Oura ring that is paired but not the
-                // active+connected source right now. States the single-owner reality plainly (if the ring
-                // was reset again or re-claimed in the Oura app, NOOP no longer owns it) without faking a
-                // live reading. Suppressed for the active+connected ring and for removed rings.
-                if device.sourceKind == .oura && !isLiveConnected && device.status == .paired {
-                    ouraLocalStateNote
                 }
 
                 // What this device CAPTURES — honest, per-model (not the generic stored set, which would
@@ -956,8 +942,8 @@ private struct DeviceCard: View {
 
     /// The card's primary tap action, or nil when there isn't one. A paired-but-not-active band → make it
     /// active; a removed band → re-add it as active. The active band and any card without those callbacks
-    /// have no whole-card tap (their controls live entirely in the ⋮ menu). I-1: an import source (Oura
-    /// cloud import, file imports) never offers activation — it's a data partition, not a live device;
+    /// have no whole-card tap (their controls live entirely in the ⋮ menu). I-1: an import source (a file
+    /// import) never offers activation — it's a data partition, not a live device;
     /// making it "active" would demote whatever live device drives BLE routing + day-owner priority 0.
     private var primaryAction: (() -> Void)? {
         if device.isImportSource { return nil }
@@ -1016,7 +1002,7 @@ private struct DeviceCard: View {
     private var actionsMenu: some View {
         Menu {
             if device.status == .archived {
-                // I-1: a removed import source (e.g. Oura cloud import, archived on Disconnect) never
+                // I-1: a removed import source (e.g. a file import, archived on Disconnect) never
                 // offers "Make active" reactivation — it's a data partition, not a live device.
                 if let onReAdd, !device.isImportSource {
                     Button { onReAdd() } label: { Label("Make active", systemImage: "bolt.fill") }
@@ -1102,7 +1088,6 @@ private struct DeviceCard: View {
         if device.sourceKind == .ftms { return "figure.run.treadmill" }
         if device.sourceKind == .huami { return "waveform.path.ecg.rectangle" }
         if device.sourceKind == .liveAppleWatch { return "applewatch" }
-        if device.sourceKind == .oura { return "circle.circle" }
         return SourceCoordinator.isWhoop(device) ? "applewatch.side.right" : "heart.circle"
     }
 
@@ -1132,23 +1117,6 @@ private struct DeviceCard: View {
         if bondRefused { return String(localized: "Connected, but not paired") }
         if isLiveConnected { return String(localized: "Connected now") }
         return String(localized: "Last seen \(relativeAgo(TimeInterval(device.lastSeenAt)))")
-    }
-
-    /// Honest paired-but-not-connected note for a locally-adopted Oura ring. Amber heads-up, no fabricated
-    /// reading: re-states the single-owner reality so the user understands why a re-reset / Oura re-claim
-    /// would break NOOP's ownership.
-    private var ouraLocalStateNote: some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "info.circle")
-                .font(StrandFont.caption)
-                .foregroundStyle(StrandPalette.statusWarning)
-                .frame(width: 14)
-                .accessibilityHidden(true)
-            Text("Paired locally. NOOP owns this ring while it holds the key. If you reset it again or set it up in the Oura app, NOOP no longer owns it and you would re-add it to take it over.")
-                .font(StrandFont.caption)
-                .foregroundStyle(StrandPalette.statusWarning)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     /// A battery SF Symbol matching the charge band (mirrors the menu-bar battery glyph buckets).
@@ -1198,28 +1166,6 @@ struct DeviceCapabilityProfile {
                 captures: String(localized: "Heart rate (live, best-effort)"),
                 powers: String(localized: "Powers the live console + Effort. No Charge, Rest or Sleep"),
                 footnote: String(localized: "Experimental: live heart rate where the band exposes it. Some bands need a pairing we can't do yet. NOOP will say so honestly and never show a made-up number. No sleep, recovery, skin temp, SpO₂ or steps."))
-        }
-        // EXPERIMENTAL locally-adopted Oura ring (gen 3/4/5). The gen is carried on `model` ("Oura Ring
-        // 3/4/5") and recovered with OuraRingGen.from(model:). NOOP reads the ring's OWN raw signals + open
-        // HRV/sleep-phase tags and computes its own Charge/Effort/Rest; it NEVER reads Oura's encrypted
-        // Readiness/Sleep scores, and claims NO absolute SpO₂ %. Estimates carry "*"; a signal it can't read
-        // stays "-". Per-gen copy and the canonical Beta caveat (spec
-        // docs/superpowers/specs/2026-06-29-oura-onboarding-ux.md s3/s4).
-        if d.sourceKind == .oura {
-            let gen = OuraRingGen.from(model: d.model)
-            // gen3/4 are verified-shape; gen5 ("newer") carries the least-proven caveat.
-            let newer = (gen == .gen5)
-            let captures = newer
-                ? String(localized: "Heart rate* · HRV* · Sleep* · Resting HR* · Skin temp* · Battery*")
-                : String(localized: "Heart rate · HRV* · Sleep · Resting HR · Skin temp* · Battery")
-            let powers = newer
-                ? String(localized: "Powers Effort now; Charge and Rest once enough nights and decode are confirmed")
-                : String(localized: "Powers Charge, Effort, Rest and Sleep")
-            return DeviceCapabilityProfile(
-                displayModel: String(localized: "\(gen.displayName) (Beta)"),
-                captures: captures,
-                powers: powers,
-                footnote: String(localized: "Beta. * is an on-device estimate. Skin temp is a trend versus your own baseline, and HRV needs you to be still. No Oura Readiness or SpO₂ percentage comes off the ring (import an Oura file for those)."))
         }
         // Apple Watch (live HealthKit source). UNLIKE the WHOOP/strap branches, the watch's stored
         // capability `Set` is already the honest per-model trim (AppleWatchDevice only adds a metric
@@ -1756,15 +1702,6 @@ struct DeviceCardCatalog: View {
                      status: .paired, addedAt: 0, lastSeenAt: 0)
     }
 
-    /// A locally-adopted Oura ring (sourceKind `.oura`), built with mock data so the honest per-gen Beta
-    /// card renders deterministically WITHOUT a ring. `model` carries the gen ("Oura Ring 3/4/5").
-    static func oura(_ model: String, status: DeviceStatus = .paired) -> PairedDevice {
-        PairedDevice(id: "oura-demo-\(model)", brand: "Oura", model: model, nickname: nil,
-                     peripheralId: "00000000-0000-0000-0000-0000000000aa", sourceKind: .oura,
-                     capabilities: WhoopLiveCapabilities.metrics(forModel: "4.0"),
-                     status: status, addedAt: 0, lastSeenAt: 0)
-    }
-
     var body: some View {
         ScreenScaffold(title: "Devices",
                        subtitle: "What each band captures (and what NOOP uses it for).",
@@ -1793,34 +1730,6 @@ struct DeviceCardCatalog: View {
                 // Apple Watch, with an older-model trimmed set (no SpO₂ / wrist temp) so the honest
                 // capability read renders deterministically alongside the straps.
                 DeviceCard(device: Self.watch([.hr, .hrv, .sleep, .steps]),
-                           isActive: false, isLiveConnected: false,
-                           onMakeActive: {}, onRename: {}, onRemove: {})
-                // Locally-adopted Oura ring (Beta): per-gen honest capability copy + the Beta chip + the
-                // paired-but-not-connected local-state note, all without a ring on-wrist.
-                DeviceCard(device: Self.oura("Oura Ring 3"),
-                           isActive: false, isLiveConnected: false,
-                           onMakeActive: {}, onRename: {}, onRemove: {})
-            }
-        }
-    }
-}
-
-/// DEBUG-only: just the locally-adopted Oura device card, active + connected, so `--demo-screen ouradevice`
-/// can screenshot the Beta Oura card (battery + "Active · Live") WITHOUT a ring. Same file as `DeviceCard`
-/// so it can reach it. Stripped from Release.
-struct OuraDeviceDemoScreen: View {
-    var body: some View {
-        ScreenScaffold(title: "Devices",
-                       subtitle: "A locally-adopted Oura ring, in beta.",
-                       topBackground: liquidScaffoldSky()) {
-            VStack(spacing: NoopMetrics.gap) {
-                // Active + connected so the card shows "Active · Live" + a live battery readout.
-                DeviceCard(device: DeviceCardCatalog.oura("Oura Ring 3"),
-                           isActive: true, isLiveConnected: true, liveBatteryPct: 71,
-                           onMakeActive: {}, onRename: {}, onRemove: {})
-                // A second, paired-but-not-connected gen-4 ring so the honest local-state note + per-gen
-                // copy render in the same shot.
-                DeviceCard(device: DeviceCardCatalog.oura("Oura Ring 4"),
                            isActive: false, isLiveConnected: false,
                            onMakeActive: {}, onRename: {}, onRemove: {})
             }

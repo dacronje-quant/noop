@@ -204,10 +204,8 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
     }
 
     private fun isInformational(kind: UpdateKind): Boolean =
-        // NEW_VERSION is informational: it dedupes and is evictable like the others. It cannot spam on its
-        // own (UpdateAvailability posts once per version), but a user who ignores several releases should
-        // not have them crowd out the actionable rows.
-        kind == UpdateKind.READING || kind == UpdateKind.WHATS_NEW || kind == UpdateKind.NEW_VERSION
+        kind == UpdateKind.READING || kind == UpdateKind.WHATS_NEW
+
 
     /** Trim the informational backlog to the newest [MAX_ITEMS]. Actionable rows
      *  ([UpdateKind.DISMISSED_CARD]/[UpdateKind.STRAP_ALERT]) are exempt — only READING/WHATS_NEW are
@@ -295,7 +293,8 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            items.add(UpdateItem.fromJson(o))
+            val item = UpdateItem.fromJson(o)
+            if (item.kind != UpdateKind.NEW_VERSION) items.add(item)
         }
     }
 

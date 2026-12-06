@@ -171,7 +171,7 @@ fun DataSourcesScreen(vm: AppViewModel) {
     // Imported workout files (GPX / TCX / FIT) write workouts under their own source ("activity-file").
     var activityFiles by remember { mutableStateOf<Int?>(null) }
     var xiaomiDays by remember { mutableStateOf<Int?>(null) }
-    // Imported Oura / Fitbit / Garmin exports write daily metrics under their own per-brand source.
+    // Imported Fitbit / Garmin exports write daily metrics under their own per-brand source.
     var wearableDays by remember { mutableStateOf<Int?>(null) }
 
     // Count-badge refresh, shared by the initial load below and every importer's post-run refresh.
@@ -268,7 +268,7 @@ fun DataSourcesScreen(vm: AppViewModel) {
         }
     }
 
-    // Oura / Fitbit / Garmin own-data export: daily metrics + sleep sessions under the brand's source.
+    // Fitbit / Garmin own-data export: daily metrics + sleep sessions under the brand's source.
     val wearableImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> if (uri != null) runImport { WearableExportImporter.importExport(context, uri, vm.repo) } }
@@ -810,15 +810,15 @@ fun DataSourcesScreen(vm: AppViewModel) {
         }
         }
 
-        // --- Oura / Fitbit / Garmin own-data export — on-device ---
+        // --- Fitbit / Garmin own-data export — on-device ---
         item {
         SourceCard(
-            title = uiString(R.string.l10n_data_sources_screen_oura_fitbit_garmin_export_7b21682f),
+            title = uiString(R.string.l10n_data_sources_screen_fitbit_garmin_export),
             icon = Icons.Filled.Watch,
             tint = Palette.metricPurple,
-            subtitle = "Import your own data export from Oura, Fitbit or Garmin: sleep, resting heart " +
+            subtitle = "Import your own data export from Fitbit or Garmin: sleep, resting heart " +
                 "rate, HRV, steps and more, where the export has them. Download it from the brand's app " +
-                "(Oura: Account → Export Data; Fitbit: Google Takeout; Garmin: Export Your Data), then " +
+                "(Fitbit: Google Takeout; Garmin: Export Your Data), then " +
                 "choose the file here. Fully offline; nothing leaves your phone. Each brand's own " +
                 "readiness or sleep score is kept for reference only. Your scores stay yours.",
         ) {
@@ -830,7 +830,7 @@ fun DataSourcesScreen(vm: AppViewModel) {
             )
             CountLine(
                 primary = wearableDays?.let { "$it day metrics" } ?: "—",
-                secondary = "Oura JSON · Fitbit Takeout · Garmin GDPR (daily metrics + sleep)",
+                secondary = "Fitbit Takeout · Garmin GDPR (daily metrics + sleep)",
             )
             BackupButton(
                 label = uiString(R.string.l10n_data_sources_screen_import_wearable_export_0545c430),

@@ -197,7 +197,7 @@ final class DeviceRegistryStoreTests: XCTestCase {
     private func addOura(_ store: DeviceRegistryStore, _ id: String, model: String = "Oura Ring 3",
                          peripheralId: String? = nil, status: DeviceStatus, addedAt: Int) throws {
         try store.add(PairedDevice(id: id, brand: "Oura", model: model, peripheralId: peripheralId ?? String(id.dropFirst(5)),
-                                   sourceKind: .oura, capabilities: [.hr, .sleep], status: status,
+                                   sourceKind: .liveBLE, capabilities: [.hr, .sleep], status: status,
                                    addedAt: addedAt, lastSeenAt: addedAt))
     }
     private func hrCount(_ dbq: DatabaseQueue, _ id: String) throws -> Int {

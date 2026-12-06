@@ -24,14 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -114,15 +112,9 @@ private val LIQUID_HERO_RADIUS: Dp = 26.dp
 @Composable
 fun DevicesScreen(
     viewModel: AppViewModel,
-    /** Routes to the non-destructive file-import lane (Data Sources). The Oura adopt wizard's "Keep the
-     *  Oura app instead (import a file)" link and every honest Oura failure offer this. Defaults to a no-op
-     *  so existing call sites keep compiling; AppRoot wires it to navigate to Data Sources. */
-    onUseFileImport: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val live by viewModel.live.collectAsStateWithLifecycle()
-    // #2075: a ring reports its OWN charge and does not funnel into live.batteryPct.
-    val ouraBatteryPct by viewModel.ouraBatteryPct.collectAsStateWithLifecycle()
     // #592 extended-battery probe result — non-null (incl. the " waiting" sentinel) shows the result dialog.
     val batteryProbeResult by viewModel.extendedBatteryProbe.collectAsStateWithLifecycle()
     // #690 body-location probe result — same non-null-shows-the-dialog contract.
@@ -251,16 +243,14 @@ fun DevicesScreen(
                 pairingHint = if (device.status == DeviceStatus.active.name) live.pairingHint else null,
                 // Reboot in flight + link currently down → "Reconnecting…" (#166).
                 isReconnecting = device.status == DeviceStatus.active.name && live.rebootInProgress && !live.connected,
-                // The live battery belongs to whichever device is ACTIVE + connected. A WHOOP, a generic
-                // strap and an FTMS machine all funnel into live.batteryPct, but an Oura ring does NOT: it
-                // reports its own charge, so an active ring row used to draw the strap's stale number under
-                // the ring's name (#2075). Asked PER ROW rather than of the active device, which is the
-                // stronger question and the one this loop can actually answer. null otherwise.
+                // The live battery belongs to whichever device is ACTIVE + connected, and only a WHOOP row
+                // shows the strap's charge (#2075). Asked PER ROW rather than of the active device, which is
+                // the stronger question and the one this loop can actually answer. null otherwise.
                 liveBatteryPct = if (device.status == DeviceStatus.active.name && live.connected)
                     LiveConsoleReadout.batteryPercent(
                         activeIsWhoop = SourceCoordinator.isWhoop(device),
                         whoopPct = live.batteryPct,
-                        ringPct = ouraBatteryPct,
+                        ringPct = null,
                     ) else null,
                 liveBatteryMv = if (device.status == DeviceStatus.active.name && live.connected)
                     live.batteryMv else null,
@@ -272,7 +262,7 @@ fun DevicesScreen(
                 // handshake, or a connection that hasn't re-read REPORT_VERSION_INFO yet this session. Without
                 // this the "· FW x" blanks out while actively connected + syncing. The persisted fallback is
                 // WHOOP-only: `noop.lastFirmware` is written solely from a WHOOP handshake, so a non-WHOOP
-                // active device (Oura/FTMS) must NOT inherit it. Single-key, so on a multi-WHOOP install a
+                // active device (e.g. FTMS) must NOT inherit it. Single-key, so on a multi-WHOOP install a
                 // not-yet-connected active strap can briefly show the other strap's build until it republishes.
                 // #1633 follow-up: resolve against THIS device, never the last strap to connect. The old
                 // fallback read one global key, so with two straps paired the 5/MG reported the 4.0's
@@ -386,9 +376,6 @@ fun DevicesScreen(
         AddDeviceWizard(
             viewModel = viewModel,
             onClose = { showAddWizard = false; reload() },
-            // The Oura gate's file-import links close the wizard and route to Data Sources, so the
-            // non-destructive lane is always one tap away (it is never the only door).
-            onUseFileImport = { showAddWizard = false; reload(); onUseFileImport() },
         )
     }
 
@@ -598,9 +585,8 @@ data class StrapCompareData(
  *  with the existing tolerances ([StrapComparison]). Read-only; never mixes into a score (I2). Pairwise.
  *  Reads each strap by its own deviceId — never the hardcoded my-whoop (#1304). */
 private suspend fun loadStrapCompare(repo: WhoopRepository, devices: List<PairedDeviceRow>): StrapCompareData? {
-    // WHOOP or Oura — the sources that bank comparable dailies. Cross-source (Oura vs WHOOP) is exactly what
-    // the fusion tolerances are for; a plain HR strap has no dailies and self-excludes below.
-    val comparable = devices.filter { SourceCoordinator.isWhoop(it) || it.id.startsWith("oura-") }
+    // WHOOP straps bank comparable dailies; a plain HR strap has no dailies and self-excludes below.
+    val comparable = devices.filter { SourceCoordinator.isWhoop(it) }
     if (comparable.size < 2) return null
     val a = comparable[0]
     val b = comparable[1]
@@ -816,23 +802,7 @@ private fun DeviceCard(
                     Text(displayName(device), style = NoopType.headline, color = Palette.textPrimary)
                     Text(profile.displayModel, style = NoopType.subhead, color = Palette.textSecondary)
                 }
-                // Locally-adopted Oura is Beta: a non-dot Beta chip sits beside the usual state pill.
-                if (device.sourceKind == SourceKind.oura.name) {
-                    StatePill("Beta", tone = StrandTone.Warning, showsDot = false)
-                    Spacer(Modifier.width(6.dp))
-                }
                 StatePill(device, isActive, isLiveConnected, bondRefused, isReconnecting)
-            }
-
-            // Honest local-takeover state row for an adopted Oura ring that is paired but not the
-            // active+connected source right now. States the single-owner reality plainly (if the ring was
-            // reset again or re-claimed in the Oura app, NOOP no longer owns it) without faking a live
-            // reading. Suppressed for the active+connected ring and for removed rings. Mirrors the macOS
-            // ouraLocalStateNote.
-            if (device.sourceKind == SourceKind.oura.name && !isLiveConnected &&
-                device.status == DeviceStatus.paired.name
-            ) {
-                OuraLocalStateNote()
             }
 
             // What this device CAPTURES — honest, per-model (not the generic stored set, which would
@@ -1736,7 +1706,6 @@ internal fun displayName(device: PairedDeviceRow): String {
 private fun deviceIcon(device: PairedDeviceRow): ImageVector = when {
     device.sourceKind == SourceKind.ftms.name -> Icons.AutoMirrored.Filled.DirectionsRun
     device.sourceKind == SourceKind.huami.name -> Icons.Filled.GraphicEq
-    device.sourceKind == SourceKind.oura.name -> Icons.Filled.Circle
     SourceCoordinator.isWhoop(device) -> Icons.Filled.Watch
     else -> Icons.Filled.FavoriteBorder
 }
@@ -1776,33 +1745,6 @@ private fun deviceProfile(device: PairedDeviceRow): DeviceCapabilityProfile {
             footnote = "Experimental: live heart rate where the band exposes it. Some bands need a pairing " +
                 "we can't do yet. NOOP will say so honestly and never show a made-up number. No sleep, " +
                 "recovery, skin temp, SpO₂ or steps.",
-        )
-    }
-    // EXPERIMENTAL locally-adopted Oura ring (gen 3/4/5). The gen is carried on `model` ("Oura Ring
-    // 3/4/5") and recovered with OuraRingGen.from(model). NOOP reads the ring's OWN raw signals + open
-    // HRV/sleep-phase tags and computes its own Charge/Effort/Rest; it NEVER reads Oura's encrypted
-    // Readiness/Sleep scores, and claims NO absolute SpO₂ %. Estimates carry "*"; a signal it can't read
-    // stays "-". Per-gen copy + the canonical Beta caveat (spec
-    // docs/superpowers/specs/2026-06-29-oura-onboarding-ux.md s3/s4). Mirrors the macOS Oura branch.
-    if (device.sourceKind == SourceKind.oura.name) {
-        val gen = com.noop.oura.OuraRingGen.from(device.model)
-        // gen3/4 are verified-shape; gen5 ("newer") carries the least-proven caveat.
-        val newer = gen == com.noop.oura.OuraRingGen.GEN5
-        val captures = if (newer)
-            "Heart rate* · HRV* · Sleep* · Resting HR* · Skin temp* · Battery*"
-        else
-            "Heart rate · HRV* · Sleep · Resting HR · Skin temp* · Battery"
-        val powers = if (newer)
-            "Powers Effort now; Charge and Rest once enough nights and decode are confirmed"
-        else
-            "Powers Charge, Effort, Rest and Sleep"
-        return DeviceCapabilityProfile(
-            displayModel = "${gen.displayName} (Beta)",
-            captures = captures,
-            powers = powers,
-            footnote = "Beta. * is an on-device estimate. Skin temp is a trend versus your own baseline, " +
-                "and HRV needs you to be still. No Oura Readiness or SpO₂ " +
-                "percentage comes off the ring (import an Oura file for those).",
         )
     }
     // Generic heart-rate strap: live HR + R-R only; drives the live console + Effort, nothing nightly.
@@ -1856,26 +1798,6 @@ private fun CapabilityInfoRow(icon: androidx.compose.ui.graphics.vector.ImageVec
     ) {
         Icon(icon, contentDescription = null, tint = Palette.textTertiary, modifier = Modifier.size(14.dp))
         Text(text, style = NoopType.caption, color = Palette.textSecondary)
-    }
-}
-
-/**
- * Honest paired-but-not-connected note for a locally-adopted Oura ring (Beta). Amber heads-up, no
- * fabricated reading: re-states the single-owner reality so the user understands why a re-reset or an Oura
- * re-claim would break NOOP's ownership. Mirrors the macOS DeviceCard.ouraLocalStateNote (no em-dashes).
- */
-@Composable
-private fun OuraLocalStateNote() {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(Icons.Filled.Info, contentDescription = null, tint = Palette.statusWarning, modifier = Modifier.size(14.dp))
-        Text(
-            uiString(R.string.l10n_devices_screen_paired_locally_noop_owns_this_ring_30c16190),
-            style = NoopType.caption,
-            color = Palette.statusWarning,
-        )
     }
 }
 

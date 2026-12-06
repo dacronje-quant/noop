@@ -1,32 +1,30 @@
 import Foundation
 import ZIPFoundation
 
-// MARK: - Offline file-import of a user's OWN Oura / Fitbit / Garmin data export
+// MARK: - Offline file-import of a user's OWN Fitbit / Garmin data export
 //
 // A sibling to the wave-1 `ActivityFileImporter` (GPX/TCX/FIT workouts). Where that imports a single
 // activity FILE, this imports the WELLNESS export each of these brands lets the user download of their
 // own account — fully offline, no cloud API, no login. NOOP ingests the file the user already owns and
 // maps it onto NOOP's DAILY metrics + sleep sessions (NOT workouts — workouts stay wave-1's lane).
 //
-//   • Oura   — the Account → Export Data JSON: sleep periods (stages/durations/HRV/RHR/breath),
-//              daily readiness (RHR, temperature deviation, score), daily activity (steps/calories).
 //   • Fitbit — Google Takeout → Fitbit → JSON: per-day sleep-*.json, resting_heart_rate-*.json,
 //              steps-*.json, heart_rate-*.json.
 //   • Garmin — Garmin Connect "Export Your Data" (GDPR) ZIP: DI_Connect_Wellness *_sleepData.json,
 //              daily RHR / steps / stress JSON. (The FIT activity files in the same ZIP are wave-1's.)
 //
 // HONEST DATA: only fields the export actually carries are written; unknown stays nil. A brand's OWN
-// score (Oura "readiness", any "sleep score") is stored under a REFERENCE key only — it is NEVER
+// score (any "readiness" or "sleep score") is stored under a REFERENCE key only — it is NEVER
 // surfaced as NOOP's Charge/Effort/Rest. NOOP recomputes its own scores downstream from the raw
 // RHR/HRV/sleep inputs, exactly as for any imported source. Every imported row is tagged with the
-// brand's source id ("oura-import" / "fitbit-import" / "garmin-import").
+// brand's source id ("fitbit-import" / "garmin-import").
 //
 // STAY OFFLINE: nothing here touches the network. SECURITY: every byte is UNTRUSTED — the read is
 // byte-capped, the ZIP walk reuses the wave-1 zip-bomb budget (per-entry uncompressed ceiling + a
 // running extract budget + CRC verify), JSON numerics are finite/range-checked (no trapping
 // Int(Double)), and per-collection counts are capped so a crafted export can't OOM us.
 //
-// LICENSE: the file shapes are DOCUMENTED format facts (Oura account export, Fitbit Takeout, Garmin
+// LICENSE: the file shapes are DOCUMENTED format facts (Fitbit Takeout, Garmin
 // GDPR wellness). No GPL/AGPL code is copied — this is NOOP's own clean implementation.
 
 public struct WearableExportImporter {
@@ -59,12 +57,11 @@ public struct WearableExportImporter {
         guard !files.isEmpty else { throw ImportError.emptyExport("No readable JSON/CSV in \(url.lastPathComponent)") }
 
         guard let brand = Self.detectBrand(files) else {
-            throw ImportError.emptyExport("Not an Oura, Fitbit or Garmin data export")
+            throw ImportError.emptyExport("Not a Fitbit or Garmin data export")
         }
 
         let parsed: (days: [WearableDailyRow], sleeps: [WearableSleepSession])
         switch brand {
-        case .oura:   parsed = OuraExportParser.parse(files)
         case .fitbit: parsed = FitbitExportParser.parse(files)
         case .garmin: parsed = GarminExportParser.parse(files)
         }
@@ -73,28 +70,10 @@ public struct WearableExportImporter {
         let sleeps = Array(parsed.sleeps.sorted { $0.start < $1.start }.prefix(Self.maxRows))
 
         if days.isEmpty && sleeps.isEmpty {
-            // A lone Oura `heartrate.csv` is a raw HR-sample file, not a daily summary, so it carries no
-            // recovery/sleep/HRV NOOP can map. Say so plainly and point at the right file (#857) instead of
-            // a brand-generic "no usable data".
-            if brand == .oura, Self.onlyHeartRateCSV(files) {
-                throw ImportError.emptyExport(
-                    "That file is Oura's raw heart-rate log, which has no daily sleep or recovery values to "
-                    + "import. Export your Oura data as JSON (Account → Export Data), or pick the daily/readiness "
-                    + "CSV, and import that instead.")
-            }
             throw ImportError.emptyExport("\(brand.displayName) export held no sleep or daily wellness data")
         }
         return WearableImportResult(brand: brand, days: days, sleeps: sleeps,
                                     summary: Self.summarize(brand: brand, days: days, sleeps: sleeps))
-    }
-
-    /// True when every collected file is a raw heart-rate CSV (no daily-summary CSV/JSON among them): the
-    /// exact case in #857 where the user picked Oura's `heartrate.csv`.
-    static func onlyHeartRateCSV(_ files: [String: Data]) -> Bool {
-        guard !files.isEmpty else { return false }
-        return files.keys.allSatisfy { name in
-            name.hasSuffix(".csv") && (name.contains("heartrate") || name.contains("heart_rate"))
-        }
     }
 
     /// Pure entry point for tests: parse already-loaded files (lowercased filename → bytes) of a known
@@ -102,7 +81,6 @@ public struct WearableExportImporter {
     public static func parse(brand: WearableBrand, files: [String: Data]) -> WearableImportResult {
         let parsed: (days: [WearableDailyRow], sleeps: [WearableSleepSession])
         switch brand {
-        case .oura:   parsed = OuraExportParser.parse(files)
         case .fitbit: parsed = FitbitExportParser.parse(files)
         case .garmin: parsed = GarminExportParser.parse(files)
         }
@@ -127,38 +105,19 @@ public struct WearableExportImporter {
         if names.contains(where: { $0.hasPrefix("sleep-") || $0.hasPrefix("resting_heart_rate-") || $0.hasPrefix("steps-") || $0.contains("fitbit") }) {
             return .fitbit
         }
-        // Oura: a single account-export JSON (often "oura_*"), or one whose top-level keys are Oura's.
-        if names.contains(where: { $0.contains("oura") }) { return .oura }
-        // Oura CSV export: the per-category files a user can download alongside (or instead of) the JSON,
-        // e.g. `heartrate.csv` / `readiness.csv` / `sleep.csv`. Routing these to Oura (rather than failing
-        // brand detection) lets the importer give an HONEST per-file outcome instead of an opaque error
-        // (#857): a daily-summary CSV imports, a lone raw `heartrate.csv` reports "no daily wellness data".
-        if names.contains(where: { ouraCSVFilenames.contains(where: $0.contains) }) { return .oura }
 
-        // Content probe: look at the shape of the sample files (JSON keys, or an Oura CSV header).
-        for (name, data) in files.prefix(8) {
+        // Content probe: look at the shape of the sample files (JSON keys).
+        for (_, data) in files.prefix(8) {
             if let b = brandFromJSONShape(data) { return b }
-            if name.hasSuffix(".csv"), OuraExportParser.looksLikeOuraCSV(CSVTable(data: data).normalizedHeaders) {
-                return .oura
-            }
         }
         return nil
     }
-
-    /// Filename fragments that identify an Oura per-category CSV export (lowercased, substring match).
-    static let ouraCSVFilenames: [String] = ["heartrate", "heart_rate", "readiness", "sleep_periods"]
 
     /// Probe a JSON blob's top-level / sample-element keys to spot a brand even when the filename
     /// gives nothing away. Bounded: only the first object is inspected.
     private static func brandFromJSONShape(_ data: Data) -> WearableBrand? {
         guard let obj = try? JSONSerialization.jsonObject(with: BOM.stripUTF8(data)) else { return nil }
-        // Oura account export: a dict keyed by "sleep" / "daily_readiness" / "daily_activity".
         if let dict = obj as? [String: Any] {
-            let keys = Set(dict.keys.map { $0.lowercased() })
-            if !keys.isDisjoint(with: ["sleep", "daily_readiness", "daily_activity", "readiness", "activity"]),
-               OuraExportParser.looksLikeOura(dict) {
-                return .oura
-            }
             // Garmin single-day blob.
             if dict["calendarDate"] != nil && (dict["deepSleepSeconds"] != nil || dict["restingHeartRate"] != nil) {
                 return .garmin
@@ -187,7 +146,7 @@ public struct WearableExportImporter {
 
         let ext = url.pathExtension.lowercased()
         if ext == "zip" { return try loadFromZip(url) }
-        // A bare data file (Oura's single JSON, or a single Garmin/Fitbit JSON). Try zip first in case
+        // A bare data file (a single Garmin/Fitbit JSON). Try zip first in case
         // it's a zip without the extension, else read it whole.
         if let z = try? loadFromZip(url), !z.isEmpty { return z }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
@@ -270,13 +229,10 @@ public struct WearableExportImporter {
             return name.contains("sleep") || name.contains("heart") || name.contains("step")
                 || name.contains("stress") || name.contains("activit") || name.contains("readiness")
                 || name.contains("wellness") || name.contains("rhr")
-                // Oura's daily-summary CSV can be named generically (#857): keep the common names so the
-                // summary file reaches the parser instead of being filtered out.
-                || name.contains("oura") || name.contains("daily") || name.contains("trend")
         }
-        // JSON: name-based wellness hints (covers Fitbit/Garmin per-day files + Oura's single export).
+        // JSON: name-based wellness hints (covers Fitbit/Garmin per-day files).
         let hints = ["sleep", "heart", "rate", "step", "stress", "activit", "readiness",
-                     "wellness", "rhr", "oura", "calorie", "spo2", "respiration", "temperature",
+                     "wellness", "rhr", "calorie", "spo2", "respiration", "temperature",
                      "biometric", "summarizedactivities", "di_connect"]
         return hints.contains(where: { name.contains($0) })
     }

@@ -560,7 +560,7 @@ extension WhoopStore {
                     ORDER BY ts ASC, ord ASC, rrMs ASC, seq ASC LIMIT :lim
                     """
             }
-            let rows = try Row.fetchAll(db, sql: sql,
+            return try Row.fetchAll(db, sql: sql,
                                         arguments: ["d": deviceId, "f": from, "t": to,
                                                     "rrx": RRSourceChannel.spo2Ibi.rawValue,
                                                     "whoop4Historical": RRSourceChannel.whoop4Historical.rawValue,
@@ -572,16 +572,6 @@ extension WhoopStore {
                                srcChannel: (row["srcChannel"] as Int?).flatMap(RRSourceChannel.init(rawValue:)),
                                ord: row["ord"] as Int?, seq: row["seq"])
                 }
-            // A ring record served twice is stored twice: each connection anchors on its own SyncTime,
-            // so the second copy lands a second or two off the first and misses the row key instead of
-            // colliding with it (#2456). Collapsed HERE rather than at one scorer, so every SCORING
-            // reader agrees: the damage shows up as a coverage over-count, and coverage is computed
-            // from this read.
-            //
-            // The raw diagnostic export deliberately does NOT come through here and still shows both
-            // copies. That is the point of a raw export, and it is the evidence the duplication was
-            // diagnosed from, so a strap log and the app can legitimately disagree on beat counts.
-            return OuraRedrainCollapse.withoutRedrainedRuns(rows)
         }
     }
 

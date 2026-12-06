@@ -18,30 +18,21 @@ import java.util.zip.ZipInputStream
 import com.noop.analytics.SleepStageVocabulary
 
 /**
- * Offline file-import of a user's OWN Oura / Fitbit / Garmin data export — fully offline, no cloud
+ * Offline file-import of a user's OWN Fitbit / Garmin data export — fully offline, no cloud
  * API, no login. Kotlin twin of the macOS/iOS source of truth
  *   Packages/StrandImport/Sources/StrandImport/WearableExportImporter.swift
- *   (+ OuraExportParser / FitbitExportParser / GarminExportParser)
- * so the three brands decode the same on every platform.
+ *   (+ FitbitExportParser / GarminExportParser)
+ * so the brands decode the same on every platform.
  *
- *   • Oura   : the Account -> Export Data per-category files (CSV, `;`-delimited; or an older JSON
- *              variant): sleep periods (durations/HRV/RHR/breath; a `deleted` type is skipped), daily
- *              readiness (temperature deviation, score — its `contributors.resting_heart_rate` is a
- *              0-100 SCORE, not bpm, never read as resting HR; the real RHR comes only from a sleep
- *              period's lowest_heart_rate), daily activity (steps/calories/distance),
- *              daily SpO2 (`spo2_percentage.average`), VO2max (`vo2_max`). Field names verified against a
- *              REAL Oura export schema (issue #862). The many health types NOOP doesn't model
- *              (bloodglucose, contraception, medication, ring config, raw sample streams, ...) are skipped
- *              gracefully, since an unknown category/column is ignored, never an error.
  *   • Fitbit — Google Takeout → Fitbit JSON: per-day sleep-*.json / resting_heart_rate-*.json /
  *              steps-*.json.
  *   • Garmin — Garmin Connect "Export Your Data" (GDPR) ZIP wellness JSON: *_sleepData.json + daily
  *              RHR / steps / stress. (The FIT activity files in the same ZIP are wave-1's lane.)
  *
  * Maps onto NOOP's DAILY metrics + sleep sessions (NOT workouts). HONEST DATA: only fields the export
- * carries are written; a brand's OWN score (Oura "readiness", a sleep score) is stored under a
+ * carries are written; a brand's OWN score (a readiness or sleep score) is stored under a
  * reference metricSeries key only — NEVER as NOOP's Charge/Effort/Rest. Every row is written under the
- * brand's source/deviceId ("oura-import" / "fitbit-import" / "garmin-import").
+ * brand's source/deviceId ("fitbit-import" / "garmin-import").
  *
  * SECURITY: every byte is UNTRUSTED. The read/extract is byte-capped (zip-bomb guard, parity with the
  * other importers); JSON numbers are read as finite Doubles and range-checked before narrowing to Int
@@ -53,7 +44,6 @@ import com.noop.analytics.SleepStageVocabulary
 object WearableExportImporter {
 
     enum class Brand(val sourceId: String, val label: String) {
-        OURA("oura-import", "Oura"),
         FITBIT("fitbit-import", "Fitbit"),
         GARMIN("garmin-import", "Garmin"),
     }
@@ -68,23 +58,6 @@ object WearableExportImporter {
      *  WearableExportImporter.maxTotalBytes (#70). */
     internal const val MAX_TOTAL_BYTES = 1L shl 30
     private const val MAX_ROWS = 5_000_000
-
-    // Oura CSV detection (#857). Header keys are already HeaderNorm-normalized.
-    private val OURA_CSV_DATE_KEYS = setOf("date", "day", "summary_date", "calendar_date")
-    // Columns that mark a CSV as an Oura wellness export. Covers BOTH a combined daily-summary CSV and
-    // Oura's REAL per-category CSVs, each carrying only its own category's columns (#862): readiness →
-    // `temperature_deviation`, activity → `steps`/`active_calories`, vo2max → `vo2_max`, spo2 →
-    // `spo2_percentage`, sleep period → `total_sleep_duration`.
-    private val OURA_CSV_SIGNAL_COLUMNS = setOf(
-        "total_sleep_duration", "rem_sleep_duration", "deep_sleep_duration", "light_sleep_duration",
-        "sleep_efficiency", "efficiency", "average_hrv", "average_breath",
-        "average_resting_heart_rate", "lowest_resting_heart_rate", "lowest_heart_rate",
-        "readiness_score", "sleep_score", "respiratory_rate", "temperature_deviation",
-        "active_calories", "total_calories", "equivalent_walking_distance",
-        "vo2_max", "spo2_percentage", "breathing_disturbance_index", "contributors",
-    )
-    // Filename fragments that mark an Oura per-category CSV export (lowercased, substring match).
-    private val OURA_CSV_FILENAMES = listOf("heartrate", "heart_rate", "readiness", "sleep_periods")
 
     private val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
@@ -117,24 +90,13 @@ object WearableExportImporter {
         if (files.isEmpty()) return ImportSummary.failure("Wearable export", "No readable JSON/CSV in the export.")
 
         val brand = detectBrand(files)
-            ?: return ImportSummary.failure("Wearable export", "Not an Oura, Fitbit or Garmin data export.")
+            ?: return ImportSummary.failure("Wearable export", "Not a Fitbit or Garmin data export.")
 
         val parsed = when (brand) {
-            Brand.OURA -> parseOura(files)
             Brand.FITBIT -> parseFitbit(files)
             Brand.GARMIN -> parseGarmin(files)
         }
         if (parsed.days.isEmpty() && parsed.sleeps.isEmpty()) {
-            // A lone Oura `heartrate.csv` is a raw HR-sample file, not a daily summary, so it carries no
-            // recovery/sleep/HRV to map. Say so plainly and point at the right file (#857).
-            if (brand == Brand.OURA && onlyHeartRateCsv(files)) {
-                return ImportSummary.failure(
-                    brand.label,
-                    "That file is Oura's raw heart-rate log, which has no daily sleep or recovery values to " +
-                        "import. Export your Oura data as JSON (Account -> Export Data), or pick the daily/" +
-                        "readiness CSV, and import that instead.",
-                )
-            }
             return ImportSummary.failure(brand.label, "${brand.label} export held no sleep or daily wellness data.")
         }
         val summary = persist(repo, brand, parsed)
@@ -144,14 +106,6 @@ object WearableExportImporter {
             summary.copy(message = summary.message + " (partial — export exceeded the ${MAX_TOTAL_BYTES shr 30} GB import memory budget)")
         } else {
             summary
-        }
-    }
-
-    /** True when every collected file is a raw heart-rate CSV (no daily-summary file): the #857 case. */
-    internal fun onlyHeartRateCsv(files: Map<String, ByteArray>): Boolean {
-        if (files.isEmpty()) return false
-        return files.keys.all { name ->
-            name.endsWith(".csv") && (name.contains("heartrate") || name.contains("heart_rate"))
         }
     }
 
@@ -186,15 +140,9 @@ object WearableExportImporter {
         val names = files.keys
         if (names.any { it.contains("sleepdata") || it.contains("di_connect") || it.contains("userbiometric") || it.contains("_summarizedactivities") }) return Brand.GARMIN
         if (names.any { last(it).startsWith("sleep-") || last(it).startsWith("resting_heart_rate-") || last(it).startsWith("steps-") || it.contains("fitbit") }) return Brand.FITBIT
-        if (names.any { it.contains("oura") }) return Brand.OURA
-        // Oura CSV export (#857): the per-category files (`heartrate.csv` / `readiness.csv` / ...). Routing
-        // these to Oura (rather than failing detection) lets the importer give an HONEST per-file outcome:
-        // a daily-summary CSV imports, a lone raw heart-rate CSV reports "no daily wellness data".
-        if (names.any { name -> OURA_CSV_FILENAMES.any { name.contains(it) } }) return Brand.OURA
 
-        for ((name, data) in files.entries.take(8)) {
+        for ((_, data) in files.entries.take(8)) {
             brandFromJsonShape(data)?.let { return it }
-            if (name.endsWith(".csv") && looksLikeOuraCsv(CsvTable.fromData(data).normalizedHeaders)) return Brand.OURA
         }
         return null
     }
@@ -206,7 +154,6 @@ object WearableExportImporter {
             val keys = HashSet<String>()
             val it = obj.keys()
             while (it.hasNext()) keys.add(it.next().toString().lowercase())
-            if (keys.intersect(setOf("sleep", "daily_readiness", "daily_activity", "readiness", "activity")).isNotEmpty() && looksLikeOura(obj)) return Brand.OURA
             if (obj.has("calendarDate") && (obj.has("deepSleepSeconds") || obj.has("restingHeartRate"))) return Brand.GARMIN
         }
         val arr = runCatching { JSONArray(text) }.getOrNull()
@@ -216,314 +163,6 @@ object WearableExportImporter {
             if (first.has("sleepStartTimestampGMT") || first.has("deepSleepSeconds")) return Brand.GARMIN
         }
         return null
-    }
-
-    private fun looksLikeOura(obj: JSONObject): Boolean {
-        for (key in listOf("sleep", "daily_readiness", "daily_activity", "daily_sleep", "readiness", "activity")) {
-            val arr = categoryArray(obj, key) ?: continue
-            val first = arr.optJSONObject(0) ?: continue
-            if (first.has("bedtime_start") || first.has("total_sleep_duration") || first.has("contributors") ||
-                first.has("temperature_deviation") || (first.has("day") && (first.has("score") || first.has("steps")))
-            ) return true
-        }
-        return false
-    }
-
-    // ------------------------------------------------------------------------
-    // Oura
-    // ------------------------------------------------------------------------
-
-    internal fun parseOura(files: Map<String, ByteArray>): Parsed {
-        val byDay = LinkedHashMap<String, DayAcc>()
-        val sleeps = ArrayList<SleepAcc>()
-        fun day(key: String) = byDay.getOrPut(key) { DayAcc(key) }
-        // The (rank, totalSleepMin) of the session CURRENTLY backing each day's sleep rollup. A day can
-        // carry MULTIPLE sessions (a nap/fragment alongside the real night), and first-write-wins let
-        // whichever session the export happened to list first claim every daily field — worse, since the
-        // old fold was per-FIELD, it could MIX a fragment's totalSleepMin with the real night's restingHr.
-        // Select the day's MAIN session instead, same rule as the Swift OuraApiParser's dayWinner: Oura's
-        // primary sleep `type == "long_sleep"` always outranks any other type; among same-rank candidates,
-        // the longer total_sleep_duration wins. The winner supplies every rollup field as a UNIT — fields
-        // are never mixed across two different sessions on the same day.
-        val sleepDayWinner = HashMap<String, Pair<Int, Double>>()
-
-        for (data in files.values) {
-            val root = parseObject(data) ?: continue
-
-            categoryArray(root, "sleep")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val s = arr.optJSONObject(i) ?: continue
-                    val session = ouraSleep(s) ?: continue
-                    if (sleeps.size >= MAX_ROWS) break
-                    sleeps.add(session)
-                    val key = s.strOpt("day") ?: dayString(session.endTs)
-                    val isLongSleep = s.strOpt("type")?.lowercase() == "long_sleep"
-                    val candidateRank = if (isLongSleep) 1 else 0
-                    val candidateTotal = session.totalSleepMin ?: 0.0
-                    val incumbent = sleepDayWinner[key]
-                    val winsDay = incumbent == null || candidateRank > incumbent.first ||
-                        (candidateRank == incumbent.first && candidateTotal > incumbent.second)
-                    if (winsDay) {
-                        sleepDayWinner[key] = candidateRank to candidateTotal
-                        val d = day(key)
-                        d.totalSleepMin = session.totalSleepMin
-                        d.deepMin = session.deepMin
-                        d.lightMin = session.lightMin
-                        d.remMin = session.remMin
-                        d.awakeMin = session.awakeMin
-                        d.efficiencyPct = session.efficiencyPct
-                        d.avgHrvMs = session.avgHrvMs
-                        d.respRateBpm = session.respRateBpm   // night resp → day rollup (#17)
-                        d.restingHr = session.lowestHr
-                    }
-                }
-            }
-            // Daily readiness → temperature deviation + reference readiness score.
-            // `contributors.resting_heart_rate` (and a flattened `resting_heart_rate` alongside it) is a
-            // 0-100 readiness contributor SCORE, not bpm — it must never land on d.restingHr (the old code
-            // clobbered the sleep-derived value above). The real resting HR comes only from the sleep
-            // loop's `lowest_heart_rate`. Twin of the Swift OuraExportParser fix.
-            (categoryArray(root, "daily_readiness") ?: categoryArray(root, "readiness"))?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val r = arr.optJSONObject(i) ?: continue
-                    val key = r.strOpt("day") ?: continue
-                    val d = day(key)
-                    d.skinTempDevC = r.dblOpt("temperature_deviation") ?: d.skinTempDevC
-                    d.readinessScore = r.posInt("score") ?: d.readinessScore
-                }
-            }
-            categoryArray(root, "daily_sleep")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val s = arr.optJSONObject(i) ?: continue
-                    val key = s.strOpt("day") ?: continue
-                    day(key).sleepScore = s.posInt("score") ?: day(key).sleepScore
-                }
-            }
-            (categoryArray(root, "daily_activity") ?: categoryArray(root, "activity"))?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val a = arr.optJSONObject(i) ?: continue
-                    val key = a.strOpt("day") ?: continue
-                    val d = day(key)
-                    d.steps = a.posInt("steps") ?: d.steps
-                    d.activeKcal = a.posDbl("active_calories") ?: d.activeKcal
-                    d.totalKcal = a.posDbl("total_calories") ?: d.totalKcal
-                    // Oura reports walking-equivalent distance in METRES (no GPS path-distance).
-                    d.distanceM = a.posDbl("equivalent_walking_distance") ?: d.distanceM
-                }
-            }
-            // Daily SpO2: the value is NESTED, spo2_percentage = { "average": float }, not a flat number,
-            // so reading it flat (the old assumption) would always miss it (#862).
-            (categoryArray(root, "daily_spo2") ?: categoryArray(root, "spo2"))?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val key = o.strOpt("day") ?: continue
-                    val d = day(key)
-                    val nested = o.optJSONObject("spo2_percentage")?.posDbl("average")
-                    val flat = o.posDbl("spo2_percentage") ?: o.posDbl("average")
-                    (nested ?: flat)?.let { d.spo2Pct = d.spo2Pct ?: it }
-                }
-            }
-            // VO2max → mL/kg/min (Oura key `vo2_max`). Feeds Fitness Age, same as Apple Health VO2max.
-            (categoryArray(root, "vo2max") ?: categoryArray(root, "vo2_max"))?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val v = arr.optJSONObject(i) ?: continue
-                    val key = v.strOpt("day") ?: continue
-                    day(key).let { it.vo2max = it.vo2max ?: (v.posDbl("vo2_max") ?: v.posDbl("vo2max")) }
-                }
-            }
-        }
-
-        // Fold Oura CSV daily-summary rows in too. An export can be JSON, CSV, or a mix; JSON is richer so
-        // it WINS field-by-field, CSV only fills a day's gaps (#857). A lone raw `heartrate.csv` folds to
-        // nothing here, so the day stays honestly empty and the caller reports it plainly.
-        parseOuraCsv(files, byDay, sleeps)
-
-        return Parsed(byDay.values.sortedBy { it.day }, sleeps.sortedBy { it.startTs })
-    }
-
-    /**
-     * Parse Oura's per-day SUMMARY CSV (the "Export Data" trends CSV) into the same day/sleep accumulators
-     * the JSON path fills. Columns are matched after HeaderNorm normalization (so "Average HRV" ->
-     * "average_hrv"); sleep durations are SECONDS (like Oura's JSON) -> minutes. Existing (JSON) values are
-     * never overwritten; CSV only fills nulls. (#857)
-     */
-    internal fun parseOuraCsv(
-        files: Map<String, ByteArray>,
-        byDay: LinkedHashMap<String, DayAcc>,
-        sleeps: ArrayList<SleepAcc>,
-    ) {
-        // CSV-internal day winner for the sleep-session ROLLUP fields, tracked separately from `byDay` so
-        // the cross-format "JSON wins, CSV fills gaps" fold below is untouched. The REAL per-category CSV
-        // schema puts one row per SLEEP PERIOD (`sleep.csv`, with the same `type` column as the JSON path),
-        // so a day can carry a nap/fragment alongside the real night here too; the old per-field `?:` fold
-        // let whichever CSV row came first claim every field, even mixing a fragment's totalSleepMin with
-        // the real night's restingHr. Same rule as parseOura's sleepDayWinner: `type == "long_sleep"`
-        // outranks any other type; among same-rank candidates, the longer total_sleep_duration wins; the
-        // winner supplies every rollup field as a UNIT.
-        data class SleepRollup(
-            val totalSleepMin: Double?, val deepMin: Double?, val lightMin: Double?, val remMin: Double?,
-            val awakeMin: Double?, val efficiencyPct: Double?, val avgHrvMs: Double?, val respRateBpm: Double?,
-            val restingHr: Int?,
-        )
-        val sleepDayWinner = HashMap<String, Pair<Int, Double>>()
-        val sleepRollupByDay = HashMap<String, SleepRollup>()
-
-        for ((name, data) in files) {
-            if (!name.endsWith(".csv")) continue
-            val table = CsvTable.fromData(data)
-            if (!looksLikeOuraCsv(table.normalizedHeaders)) continue
-            for (cells in table.rows) {
-                val rawDay = cells.cell("date", "day", "summary_date", "calendar_date") ?: continue
-                val key = normalizeDayKey(rawDay)
-                // A `deleted` sleep-period row (Oura's `type` enum) is a night the user removed, so skip it
-                // entirely so it neither folds onto the day nor becomes a session (#862).
-                if (cells.cell("type")?.lowercase() == "deleted") continue
-                val d = byDay.getOrPut(key) { DayAcc(key) }
-
-                fun minutes(vararg keys: String): Double? {
-                    val v = cells.double(*keys) ?: return null
-                    return if (v > 0) v / 60.0 else null
-                }
-                val total = minutes("total_sleep_duration", "total_sleep")
-                val deep = minutes("deep_sleep_duration", "deep_sleep")
-                val light = minutes("light_sleep_duration", "light_sleep")
-                val rem = minutes("rem_sleep_duration", "rem_sleep")
-                val awake = minutes("awake_time", "awake_duration", "time_awake")
-                val efficiency = cells.double("sleep_efficiency", "efficiency")?.takeIf { it > 0 }
-                val rhr = cells.double("average_resting_heart_rate", "resting_heart_rate")
-                    ?: cells.double("lowest_resting_heart_rate", "lowest_heart_rate")
-                val hrv = cells.double("average_hrv", "hrv")?.takeIf { it > 0 }
-                // Oura's CSV resp column (`respiratory_rate` / `average_breath`) → the day rollup (#17).
-                val resp = cells.double("respiratory_rate", "average_breath")?.takeIf { it > 0 }
-
-                // A sleep-period row carries at least one of these; none of them appears on an activity /
-                // readiness / spo2 / vo2max row (each real per-category CSV carries only its own columns),
-                // so this alone tells a session row apart from any other category without a `type` column.
-                val hasSleepFields = total != null || deep != null || light != null || rem != null ||
-                    awake != null || efficiency != null || (rhr != null && rhr > 0) || hrv != null || resp != null
-                if (hasSleepFields) {
-                    val isLongSleep = cells.cell("type")?.lowercase() == "long_sleep"
-                    val candidateRank = if (isLongSleep) 1 else 0
-                    val candidateTotal = total ?: 0.0
-                    val incumbent = sleepDayWinner[key]
-                    val winsDay = incumbent == null || candidateRank > incumbent.first ||
-                        (candidateRank == incumbent.first && candidateTotal > incumbent.second)
-                    if (winsDay) {
-                        sleepDayWinner[key] = candidateRank to candidateTotal
-                        sleepRollupByDay[key] = SleepRollup(
-                            totalSleepMin = total, deepMin = deep, lightMin = light, remMin = rem,
-                            awakeMin = awake, efficiencyPct = efficiency, avgHrvMs = hrv, respRateBpm = resp,
-                            restingHr = rhr?.takeIf { it > 0 }?.toInt(),
-                        )
-                    }
-                }
-                cells.double("temperature_deviation", "skin_temperature_deviation")?.let { d.skinTempDevC = d.skinTempDevC ?: it }
-                // SpO2: the real `dailyspo2` CSV column is `spo2_percentage` (the average %); keep the older
-                // flat aliases too for a combined-summary CSV (#862).
-                cells.double("spo2_percentage", "spo2", "blood_oxygen", "average_spo2")?.takeIf { it > 0 }?.let { d.spo2Pct = d.spo2Pct ?: it }
-                // VO2max: the real `vo2max` CSV column is `vo2_max` (mL/kg/min) → feeds Fitness Age.
-                cells.double("vo2_max", "vo2max")?.takeIf { it > 0 }?.let { d.vo2max = d.vo2max ?: it }
-                cells.double("steps")?.takeIf { it >= 0 }?.let { d.steps = d.steps ?: it.toInt() }
-                cells.double("active_calories", "activity_burn", "active_burn")?.takeIf { it > 0 }?.let { d.activeKcal = d.activeKcal ?: it }
-                cells.double("total_calories", "total_burn")?.takeIf { it > 0 }?.let { d.totalKcal = d.totalKcal ?: it }
-                // Oura's walking-equivalent distance (metres); no GPS path distance in the export.
-                cells.double("equivalent_walking_distance", "distance_m")?.takeIf { it > 0 }?.let { d.distanceM = d.distanceM ?: it }
-                // Oura's OWN scores -> REFERENCE only. The combined-summary CSV labels them `readiness_score`
-                // / `sleep_score`; the REAL per-category CSVs use a bare `score`. Both `dailyreadiness` and
-                // `dailysleep` carry a `contributors` column, so that alone can't tell them apart; only
-                // `dailyreadiness` carries `temperature_deviation`. So: temperature_deviation present ->
-                // readiness; else contributors present with no sleep durations / steps -> sleep score; an
-                // activity-score row (bare `score` with `steps`) is left out rather than mislabelled (#862).
-                cells.double("readiness_score", "readiness")?.takeIf { it > 0 }?.let { d.readinessScore = d.readinessScore ?: it.toInt() }
-                cells.double("sleep_score")?.takeIf { it > 0 }?.let { d.sleepScore = d.sleepScore ?: it.toInt() }
-                cells.double("score")?.takeIf { it > 0 }?.let { bare ->
-                    val isReadiness = cells.cell("temperature_deviation") != null
-                    val isSleepScore = !isReadiness && total == null &&
-                        cells.cell("steps") == null && cells.cell("contributors") != null
-                    when {
-                        isReadiness -> d.readinessScore = d.readinessScore ?: bare.toInt()
-                        isSleepScore -> d.sleepScore = d.sleepScore ?: bare.toInt()
-                    }
-                }
-
-                // A bedtime window (when the CSV carries one) lands the night on the Sleep tab too. Every
-                // valid session is recorded here regardless of day-winner rank — only the rollup fold below
-                // picks one. Uses THIS row's own values (not `d.efficiencyPct`/`d.avgHrvMs`, which may now
-                // hold a different, winning session's fields) so a losing session's own record is never
-                // contaminated by the day's rollup winner.
-                val start = WhoopTime.parseIsoWithOffsetEpochSeconds(cells.cell("bedtime_start", "sleep_start"))
-                val end = WhoopTime.parseIsoWithOffsetEpochSeconds(cells.cell("bedtime_end", "sleep_end"))
-                if (start != null && end != null && end > start && sleeps.size < MAX_ROWS) {
-                    sleeps.add(
-                        SleepAcc(
-                            startTs = start, endTs = end,
-                            deepMin = deep, lightMin = light, remMin = rem, awakeMin = awake,
-                            totalSleepMin = total, efficiencyPct = efficiency,
-                            avgHr = null,
-                            lowestHr = rhr?.takeIf { it > 0 }?.toInt(),
-                            avgHrvMs = hrv, respRateBpm = resp,
-                            sleepScore = null, stagesJson = null,
-                        ),
-                    )
-                }
-            }
-        }
-
-        // Fold each day's WINNING CSV sleep session into the shared day accumulator — JSON (already folded
-        // into `byDay` by parseOura's sleep loop above) still wins field-by-field; CSV only fills gaps (#857).
-        for ((key, win) in sleepRollupByDay) {
-            val d = byDay.getOrPut(key) { DayAcc(key) }
-            d.totalSleepMin = d.totalSleepMin ?: win.totalSleepMin
-            d.deepMin = d.deepMin ?: win.deepMin
-            d.lightMin = d.lightMin ?: win.lightMin
-            d.remMin = d.remMin ?: win.remMin
-            d.awakeMin = d.awakeMin ?: win.awakeMin
-            d.efficiencyPct = d.efficiencyPct ?: win.efficiencyPct
-            d.avgHrvMs = d.avgHrvMs ?: win.avgHrvMs
-            d.respRateBpm = d.respRateBpm ?: win.respRateBpm
-            if (d.restingHr == null) d.restingHr = win.restingHr
-        }
-    }
-
-    /** True if a CSV's normalized header set looks like an Oura per-day summary (date + a wellness col). */
-    internal fun looksLikeOuraCsv(normalizedHeaders: List<String>): Boolean {
-        val set = normalizedHeaders.toHashSet()
-        if (set.none { it in OURA_CSV_DATE_KEYS }) return false
-        return set.any { it in OURA_CSV_SIGNAL_COLUMNS }
-    }
-
-    /** Reduce an Oura CSV date/datetime cell to the `YYYY-MM-DD` day key (drops any time component). */
-    private fun normalizeDayKey(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.length >= 10) {
-            val head = trimmed.substring(0, 10)
-            if (head.length == 10 && head[4] == '-') return head
-        }
-        return trimmed
-    }
-
-    private fun ouraSleep(s: JSONObject): SleepAcc? {
-        // Skip a `deleted` period (Oura's `type` enum marks user-deleted sleeps); folding it would count a
-        // night the user removed. Any other type (`long_sleep`/`short_sleep`/missing) is kept (#862).
-        if (s.strOpt("type")?.lowercase() == "deleted") return null
-        val start = WhoopTime.parseEpochSeconds(s.strOpt("bedtime_start"), 0) ?: return null
-        val end = WhoopTime.parseEpochSeconds(s.strOpt("bedtime_end"), 0) ?: return null
-        if (end <= start) return null
-        fun min(k: String): Double? = s.posDbl(k)?.let { it / 60.0 }
-        return SleepAcc(
-            startTs = start, endTs = end,
-            deepMin = min("deep_sleep_duration"), lightMin = min("light_sleep_duration"),
-            remMin = min("rem_sleep_duration"), awakeMin = min("awake_time"),
-            totalSleepMin = min("total_sleep_duration"), efficiencyPct = s.posDbl("efficiency"),
-            avgHr = s.posInt("average_heart_rate"), lowestHr = s.posInt("lowest_heart_rate"),
-            avgHrvMs = s.posDbl("average_hrv"), respRateBpm = s.posDbl("average_breath"),
-            sleepScore = null, stagesJson = null,
-        )
-    }
-
-    private fun categoryArray(root: JSONObject, key: String): JSONArray? {
-        root.optJSONArray(key)?.let { return it }
-        return root.optJSONObject(key)?.optJSONArray("data")
     }
 
     // ------------------------------------------------------------------------
@@ -852,15 +491,13 @@ object WearableExportImporter {
     @Suppress("UNUSED_PARAMETER") // `data` kept to match the sibling is*File(name, data) probes
     internal fun isWellnessFile(name: String, data: ByteArray): Boolean {
         if (name.endsWith(".csv")) {
-            // Includes Oura's generically-named daily-summary CSV (#857) so it reaches the parser.
             return listOf(
                 "sleep", "heart", "step", "stress", "activit", "readiness", "wellness", "rhr",
-                "oura", "daily", "trend",
             ).any { name.contains(it) }
         }
         if (!name.endsWith(".json")) return false
         val hints = listOf("sleep", "heart", "rate", "step", "stress", "activit", "readiness", "wellness",
-            "rhr", "oura", "calorie", "spo2", "respiration", "temperature", "biometric", "summarizedactivities", "di_connect")
+            "rhr", "calorie", "spo2", "respiration", "temperature", "biometric", "summarizedactivities", "di_connect")
         return hints.any { name.contains(it) }
     }
 

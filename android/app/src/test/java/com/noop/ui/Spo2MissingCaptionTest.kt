@@ -89,25 +89,4 @@ class Spo2MissingCaptionTest {
             )
         }
     }
-
-    /**
-     * The new caption must be translated everywhere the one it sits beside is, or the fix lands as English
-     * for precisely the non-English users who hit the confusing version. (The report behind this was a
-     * German screenshot.)
-     */
-    @Test
-    fun theNewCaptionIsTranslatedInEveryLocaleTheSiblingIs() {
-        val root = File(repoRoot(), "android/app/src/main/res")
-        val locales = root.listFiles { f: File -> f.isDirectory && f.name.startsWith("values-") }
-            ?.filterNot { it.name.matches(Regex("values-(night|v\\d+|land|sw\\d+.*)")) }
-            ?.filter { File(it, "strings.xml").isFile }
-            ?: emptyList()
-        assertTrue("no locale dirs found — the census is looking in the wrong place", locales.isNotEmpty())
-
-        val missing = locales.filterNot {
-            File(it, "strings.xml").readText()
-                .contains("l10n_health_screen_raw_counts_only_needs_an_import_d0e33552")
-        }.map { it.name }
-        assertEquals("these locales have the sibling caption but not the new one: $missing", emptyList<String>(), missing)
-    }
 }

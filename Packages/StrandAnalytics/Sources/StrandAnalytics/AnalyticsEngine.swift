@@ -1,6 +1,5 @@
 import Foundation
 import WhoopProtocol
-import WhoopStore   // OuraRespScale: the one place a ring's milli-bpm respiration row is read
 @preconcurrency import WhoopStore
 
 // AnalyticsEngine.swift — orchestrator producing DailyMetric + sleep-session results.
@@ -326,7 +325,7 @@ public enum AnalyticsEngine {
     /// the night has too little of it to summarise. Pure → unit-testable, and byte-twinned in Kotlin.
     ///
     /// This is NOT the RSA estimate `SleepStager.respRateFromRR` computes: these rows are a measurement
-    /// the device made and NOOP decoded (the Oura ring's 0x6A `breath`, stored in milli-bpm), so the
+    /// the device made and NOOP decoded (stored in milli-bpm, see `vendorRespMilliBpmPerBpm`), so the
     /// question is coverage, not method. The night's value is the MEDIAN of the rows that fall inside a
     /// matched in-bed session — the same statistic the ledger this decode was validated with used, and
     /// robust to the odd out-of-band record.
@@ -344,7 +343,7 @@ public enum AnalyticsEngine {
         let inSession = rows.filter { r in sessions.contains { r.ts >= $0.start && r.ts <= $0.end } }
         guard let first = inSession.map(\.ts).min(), let last = inSession.map(\.ts).max(),
               last - first >= vendorRespMinSpanS else { return nil }
-        let median = HRVAnalyzer.median(inSession.map { OuraRespScale.breathsPerMin(raw: $0.raw) })
+        let median = HRVAnalyzer.median(inSession.map { Double($0.raw) / vendorRespMilliBpmPerBpm })
         return SleepStager.respPlausibleRangeBpm.contains(median) ? median : nil
     }
 
@@ -352,6 +351,9 @@ public enum AnalyticsEngine {
     /// as the night's rate. One hour: enough that the value describes the night rather than a fragment,
     /// and low enough to keep a partially-drained night. Twin of the Kotlin constant.
     public static let vendorRespMinSpanS = 3_600
+
+    /// Vendor respiration rows are stored as integer milli-breaths/min; this converts them back.
+    public static let vendorRespMilliBpmPerBpm: Double = 1000.0
 
     public static func analyzeDay(day: String,
                                   // Optional sink for the Effort funnel line. Nil (the default) builds
@@ -361,9 +363,9 @@ public enum AnalyticsEngine {
                                   hr: [HRSample] = [],
                                   rr: [RRInterval] = [],
                                   resp: [RespSample] = [],
-                                  // The strap's OWN per-window respiratory RATE rows, when it measures one
-                                  // (the Oura ring's 0x6A `breath`, stored in milli-bpm — see
-                                  // `OuraRespScale`). Kept separate from `resp` on purpose: `resp` is the
+                                  // The device's OWN per-window respiratory RATE rows, when it measures one
+                                  // (stored in milli-bpm — see `vendorRespMilliBpmPerBpm`). Kept separate
+                                  // from `resp` on purpose: `resp` is the
                                   // WHOOP raw respiration ADC WAVEFORM the stager peak-detects, a different
                                   // quantity that must never be pooled with a rate. Empty for every WHOOP
                                   // night, which therefore scores exactly as before.
@@ -1430,46 +1432,6 @@ public enum AnalyticsEngine {
     /// `Repository.spo2SingleChannelPlausible` (kept in sync manually — the app layer cannot be
     /// imported here, so that display gate should read from this one instead of redefining it).
     public static let spo2SingleChannelPlausible = 50...110
-
-    /// Nightly **ceiling@100** mean of the Oura ring's own decoded SpO2 (`spo2Sample.red`, `0x6F`)
-    /// over the detected in-bed `sessions`, with the sample count it rests on — or nil when no
-    /// plausible sample fell inside any span. Oura twin of `nightlySpo2CandidateMean` above; queue
-    /// 11a's starting transform.
-    ///
-    /// WHY CEILING@100, NOT RAW OR THE OFFSET+CLAMP FIT. `0x6F`'s raw wire mean carries a
-    /// consistent positive bias — 20-48% of samples on a contamination-clean night read above the
-    /// physical 100% ceiling (OURA_PROTOCOL.md §6.5.0.1) — so the raw mean is the ONE transform
-    /// that has missed the Oura app's own displayed value on every full-tier paired night measured
-    /// so far (1/3 as of 2026-08-22, see §6.5.0). `min(sample, 100)` applied PER-SAMPLE before
-    /// averaging (a clamp on the aggregate mean is a different, wrong number) has round-matched
-    /// the app's displayed value on all 3 of those nights — the best track record of the
-    /// candidates tried, edging out the offset−0.32+clamp[85,100] fit (2/3) on this same bar. Not a
-    /// validated calibration (n=3, only the rounded integer, not the app's internal precision) —
-    /// per the derived-biosignal rule (CLAUDE.md), it ships the same way `spo2_candidate_82` ships:
-    /// diagnostic-only, gated behind the display toggle, never written to `spo2Pct`, never scored.
-    ///
-    /// Gated to `spo2SingleChannelPlausible` (50...110) BEFORE the ceiling is applied, so a
-    /// contaminated row (down to -1016) cannot drag the mean down — the ceiling alone only guards
-    /// the top of the range.
-    ///
-    /// The mean is ROUNDED (`.rounded()`), not floored — same fix, same reasoning, as
-    /// `nightlySpo2CandidateMean` just above (found 2026-08-24 comparing a live-persisted 08-23/24
-    /// row against the Oura app: the transform's precise mean, 97.97, round-matched the app's 98%,
-    /// but the shipped `sum / kept` Int division floored it to 97, a spurious miss). All values here
-    /// are positive too, so the rounding-rule choice is again inert. Byte-parity twin of the Kotlin
-    /// `nightlySpo2CeilingMean`.
-    public static func nightlySpo2CeilingMean(_ sessions: [SleepSession],
-                                        spo2: [SpO2Sample]) -> (mean: Int, samples: Int)? {
-        guard !sessions.isEmpty, !spo2.isEmpty else { return nil }
-        var sum = 0, kept = 0
-        for s in spo2 {
-            guard spo2SingleChannelPlausible.contains(s.red) else { continue }
-            guard sessions.contains(where: { $0.start <= s.ts && s.ts <= $0.end }) else { continue }
-            sum += min(s.red, 100); kept += 1
-        }
-        guard kept > 0 else { return nil }
-        return (mean: Int((Double(sum) / Double(kept)).rounded()), samples: kept)
-    }
 
     /// #1169 SHADOW METRIC: the primary-session MEAN resting HR — window each detected sleep session's HR
     /// samples to `[start, end)` and delegate to the #1174-defined `PrimarySessionRestingHR.meanHR` (that

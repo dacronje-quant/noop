@@ -23,7 +23,6 @@ class DeviceBrandCatalogTest {
             "Garmin Forerunner 265" to "Garmin",
             "fēnix 7" to "Garmin",            // diacritic-folded to "fenix"
             "HRM-Pro" to "Garmin",
-            "Oura Ring" to "Oura",
             "Polar H10" to "Polar",
             "Wahoo TICKR" to "Wahoo",
             "COOSPO HW9" to "Coospo",
@@ -55,21 +54,18 @@ class DeviceBrandCatalogTest {
 
         assertEquals(SourceKind.huami, spec("Amazfit").sourceKind)
         assertEquals(SourceKind.huami, spec("Mi Band").sourceKind)
-        assertEquals(SourceKind.oura, spec("Oura").sourceKind)
         assertEquals(SourceKind.liveBLE, spec("Garmin").sourceKind)
         assertEquals(SourceKind.liveBLE, spec("Polar").sourceKind)
 
         assertEquals("huami", spec("Amazfit").idPrefix)
-        assertEquals("oura", spec("Oura").idPrefix)
         assertEquals("garmin", spec("Garmin").idPrefix)
         assertEquals("strap", spec("Polar").idPrefix)
 
-        assertFalse(spec("Oura").canStreamLiveHR)
         assertTrue(spec("Amazfit").canStreamLiveHR)
         assertTrue(spec("Garmin").canStreamLiveHR)
         assertTrue(spec("Polar").canStreamLiveHR)
 
-        for (b in listOf("Amazfit", "Mi Band", "Garmin", "Oura")) assertTrue(b, spec(b).isExperimentalTier)
+        for (b in listOf("Amazfit", "Mi Band", "Garmin")) assertTrue(b, spec(b).isExperimentalTier)
         for (b in listOf("Polar", "Wahoo", "Coospo", "Scosche", "Magene")) assertFalse(b, spec(b).isExperimentalTier)
     }
 
@@ -77,22 +73,5 @@ class DeviceBrandCatalogTest {
     fun brandStringsUnique() {
         val brands = DeviceBrandCatalog.all.map { it.brand }
         assertEquals(brands.size, brands.toSet().size)
-    }
-
-    /** `isOura` resolves a registry deviceId to its brand by the "<idPrefix>-" prefix, true ONLY for the Oura
-     *  ring — what lets the sleep surfaces name an Oura night's provenance "Oura". Twin of Swift
-     *  `DeviceBrandCatalogTests.testIsOuraByRegistryIdPrefix` (SAME cases). */
-    @Test
-    fun isOuraByRegistryIdPrefix() {
-        assertTrue(DeviceBrandCatalog.isOura("oura-5C4C0BF8-2DF6-1B3A-18D0-3DF0B3590148"))
-        assertTrue(DeviceBrandCatalog.isOura("oura-anything"))
-        assertFalse(DeviceBrandCatalog.isOura("whoop-1234"))
-        assertFalse(DeviceBrandCatalog.isOura("garmin-1234"))
-        assertFalse(DeviceBrandCatalog.isOura("strap-1234"))
-        assertFalse(DeviceBrandCatalog.isOura("huami-1234"))
-        assertFalse(DeviceBrandCatalog.isOura("some-noop"))
-        assertFalse(DeviceBrandCatalog.isOura(""))
-        assertFalse(DeviceBrandCatalog.isOura("oura"))
-        assertFalse(DeviceBrandCatalog.isOura("neuraloura-1"))
     }
 }

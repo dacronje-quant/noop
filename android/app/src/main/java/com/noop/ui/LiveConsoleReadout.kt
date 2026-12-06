@@ -1,6 +1,5 @@
 package com.noop.ui
 
-import com.noop.ble.ExperimentalBrand
 import com.noop.ble.SourceIdentity
 import com.noop.data.PairedDeviceRow
 
@@ -39,26 +38,10 @@ object LiveConsoleReadout {
     }
 
     /**
-     * Whether the ACTIVE registry device is an Oura ring (#2305).
-     *
-     * The OPPOSITE default to [activeIsWhoop]: false when the registry has not opened or the active row is
-     * not resolvable. The ring-only affordances this gates (the ring status line, "Reconnect ring") have no
-     * WHOOP-first tone to keep; showing them for an unknown device would offer a reconnect that reaches
-     * nothing. A device that is neither (Polar, Garmin, …) is neither — it gets the Devices row.
-     * Twin of the Swift `LiveConsoleReadout.activeIsOura`.
-     */
-    fun activeIsOura(devices: List<PairedDeviceRow>, activeId: String?): Boolean {
-        if (activeId == null) return false
-        val active = devices.firstOrNull { it.id == activeId } ?: return false
-        return active.brand.equals(ExperimentalBrand.OURA.displayBrand, ignoreCase = true)
-    }
-
-    /**
      * The charge to show for the ACTIVE device, or null to show nothing.
      *
-     * A non-WHOOP active device never falls back to the WHOOP's charge. Showing nothing is the honest
-     * answer when a ring has not reported yet; showing the strap's number would be a confident lie, and
-     * it is the exact shape of the reported bug.
+     * A non-WHOOP active device never falls back to the WHOOP's charge: showing the strap's number under
+     * another device's name would be a confident lie. [ringPct] is that device's own reported charge, if any.
      */
     fun batteryPercent(activeIsWhoop: Boolean, whoopPct: Double?, ringPct: Int?): Int? =
         // ROUNDS, and deliberately. The surfaces this replaced disagreed: Devices and the widget rounded,

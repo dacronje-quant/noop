@@ -1,7 +1,6 @@
 package com.noop.analytics
 
 import com.noop.data.HrSample
-import com.noop.data.OuraRespScale
 import com.noop.data.RespSample
 import com.noop.data.RrInterval
 import org.junit.Assert.assertEquals
@@ -56,7 +55,7 @@ class VendorRespRateTest {
         everyS: Long = 296,
         bpms: List<Double> = listOf(14.25, 14.5, 14.625, 14.75, 15.0),
     ): List<RespSample> = (0 until durationS step everyS).mapIndexed { i, off ->
-        RespSample(ring, start + off, OuraRespScale.milliBpm(bpms[i % bpms.size]))
+        RespSample(ring, start + off, Math.round(bpms[i % bpms.size] * AnalyticsEngine.VENDOR_RESP_MILLI_BPM_PER_BPM).toInt())
     }
 
     // ── The nightly value ────────────────────────────────────────────────────────────────────────────

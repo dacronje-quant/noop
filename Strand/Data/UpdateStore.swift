@@ -15,10 +15,7 @@ struct UpdateItem: Identifiable, Codable, Equatable {
         case whatsNew        // a release note (seeded from AppChangelog on first run after an update)
         case reading         // new data arrived (e.g. "N days backfilled") — links to Trends
         case strapAlert      // a strap-side heads-up (low battery, sync) — informational
-        /// A NEWER RELEASE exists that this install does not have (#1659). Deliberately not `.whatsNew`:
-        /// that one means "here is what you just got", this one means "here is what you have not got yet",
-        /// and giving them the same row would make the bell ambiguous at the moment it matters most.
-        case newVersion
+        case newVersion      // Legacy value kept to decode inboxes from older installs.
     }
 
     let id: UUID
@@ -95,7 +92,7 @@ final class UpdateStore: ObservableObject {
     private init() {
         if let data = d.data(forKey: K.items),
            let decoded = try? JSONDecoder().decode([UpdateItem].self, from: data) {
-            items = decoded
+            items = decoded.filter { $0.kind != .newVersion }
         } else {
             items = []
         }
@@ -135,10 +132,7 @@ final class UpdateStore: ObservableObject {
     }
 
     private static func isInformational(_ kind: UpdateItem.Kind) -> Bool {
-        // `.newVersion` is informational: it dedupes and is evictable like the others. It cannot spam on
-        // its own (UpdateAvailability posts once per version), but a user who ignores several releases
-        // should not have them crowd out the actionable rows.
-        kind == .reading || kind == .whatsNew || kind == .newVersion
+        kind == .reading || kind == .whatsNew
     }
 
     /// Trim the informational backlog to the newest `maxItems`. Actionable rows (`.dismissedCard`,

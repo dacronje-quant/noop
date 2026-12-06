@@ -15,7 +15,6 @@ final class DeviceBrandCatalogTests: XCTestCase {
             ("Garmin Forerunner 265", "Garmin"),
             ("fēnix 7", "Garmin"),                 // diacritic-folded to "fenix"
             ("HRM-Pro", "Garmin"),
-            ("Oura Ring", "Oura"),
             ("Polar H10", "Polar"),
             ("Wahoo TICKR", "Wahoo"),
             ("COOSPO HW9", "Coospo"),
@@ -49,22 +48,19 @@ final class DeviceBrandCatalogTests: XCTestCase {
         // Experimental custom-protocol sources route to their own driver kinds.
         XCTAssertEqual(spec("Amazfit").sourceKind, .huami)
         XCTAssertEqual(spec("Mi Band").sourceKind, .huami)
-        XCTAssertEqual(spec("Oura").sourceKind, .oura)
         // Garmin + generic straps are standard 0x180D live-BLE (no proprietary protocol).
         XCTAssertEqual(spec("Garmin").sourceKind, .liveBLE)
         XCTAssertEqual(spec("Polar").sourceKind, .liveBLE)
         // id prefixes match the wizard's registration.
         XCTAssertEqual(spec("Amazfit").idPrefix, "huami")
-        XCTAssertEqual(spec("Oura").idPrefix, "oura")
         XCTAssertEqual(spec("Garmin").idPrefix, "garmin")
         XCTAssertEqual(spec("Polar").idPrefix, "strap")
-        // Honest capability: Oura has no open live stream; everyone else here does.
-        XCTAssertFalse(spec("Oura").canStreamLiveHR)
+        // Honest capability: every brand here can stream live HR.
         XCTAssertTrue(spec("Amazfit").canStreamLiveHR)
         XCTAssertTrue(spec("Garmin").canStreamLiveHR)
         XCTAssertTrue(spec("Polar").canStreamLiveHR)
-        // Tier: the four experimental brands are the opt-in tier; generic straps are not.
-        for b in ["Amazfit", "Mi Band", "Garmin", "Oura"] { XCTAssertTrue(spec(b).isExperimentalTier, b) }
+        // Tier: the three experimental brands are the opt-in tier; generic straps are not.
+        for b in ["Amazfit", "Mi Band", "Garmin"] { XCTAssertTrue(spec(b).isExperimentalTier, b) }
         for b in ["Polar", "Wahoo", "Coospo", "Scosche", "Magene"] { XCTAssertFalse(spec(b).isExperimentalTier, b) }
     }
 
@@ -75,21 +71,4 @@ final class DeviceBrandCatalogTests: XCTestCase {
         XCTAssertEqual(Set(brands).count, brands.count)
     }
 
-    /// `isOura` resolves a registry deviceId to its brand by the "<idPrefix>-" prefix, and is true ONLY for
-    /// the Oura ring — this is what lets the sleep surfaces name an Oura night's provenance "Oura". The Kotlin
-    /// twin `DeviceBrandCatalogTest` asserts the SAME cases.
-    func testIsOuraByRegistryIdPrefix() {
-        XCTAssertTrue(DeviceBrandCatalog.isOura("oura-5C4C0BF8-2DF6-1B3A-18D0-3DF0B3590148"))
-        XCTAssertTrue(DeviceBrandCatalog.isOura("oura-anything"))
-        // Other brands / WHOOP / computed / imports are NOT Oura.
-        XCTAssertFalse(DeviceBrandCatalog.isOura("whoop-1234"))
-        XCTAssertFalse(DeviceBrandCatalog.isOura("garmin-1234"))
-        XCTAssertFalse(DeviceBrandCatalog.isOura("strap-1234"))
-        XCTAssertFalse(DeviceBrandCatalog.isOura("huami-1234"))
-        XCTAssertFalse(DeviceBrandCatalog.isOura("some-noop"))
-        XCTAssertFalse(DeviceBrandCatalog.isOura(""))
-        // Prefix must be delimited: a bare "oura" with no "-" (or an unrelated id) is not a registry ring id.
-        XCTAssertFalse(DeviceBrandCatalog.isOura("oura"))
-        XCTAssertFalse(DeviceBrandCatalog.isOura("neuraloura-1"))
-    }
 }

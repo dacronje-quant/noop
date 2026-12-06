@@ -1034,6 +1034,7 @@ struct LiquidTodayView: View {
             // candidate fallback and experimental gating included — so the card and the tile cannot
             // disagree about the same day's number. The tile's key/route handling is deliberately NOT
             // copied; see below for why the two are not interchangeable.
+            // The experimental estimate fills in only when the day has no recorded percentage.
             let spo2Real = displayDay?.spo2Pct ?? vitalsDay?.spo2Pct
             let spo2CandidateOn = PuffinExperiment.spo2CandidateDisplayEnabled
             let spo2Candidate = spo2Real == nil && spo2CandidateOn
@@ -1407,12 +1408,6 @@ struct LiquidTodayView: View {
         case .restingHr:
             ktile(String(localized: "Rest HR"), icon: keyMetricIcon(metric), intText(rhr), "bpm", StrandPalette.metricRose, fracOver(rhr, 100), key: "rhr")
         case .bloodOxygen:
-            // Queue 11a: the Liquid tile used to read `spo2Pct` only, with no candidate fallback at all
-            // (unlike the classic `TodayView`/`VitalSignsSummary`), so an Oura-only or BLE-only WHOOP
-            // 5/MG install with the experimental toggle ON still saw a bare "—" here. Falls back to the
-            // device-conditional "spo2_candidate" mean (WHOOP: `spo2_candidate_82`; Oura: ceiling@100
-            // `0x6F`, see `AnalyticsEngine.nightlySpo2CeilingMean`) only when `spo2Pct` is nil AND the
-            // toggle is ON — same gating as the classic tile, never as the default.
             let spo2Real = displayDay?.spo2Pct ?? vitalsDay?.spo2Pct
             let spo2CandidateOn = PuffinExperiment.spo2CandidateDisplayEnabled
             let spo2CandidateValue = spo2Real == nil && spo2CandidateOn
@@ -2744,11 +2739,11 @@ extension LiquidTodayView {
         /// an active ring both halves of the old gate passed and this drew the strap's charge. Charging
         /// is strap-only for the same reason, so a non-WHOOP active device reports neither of the strap's.
         ///
-        /// A ring reports its OWN charge into `ringPct` (`LiveState.ouraBatteryPct`), cleared with the
-        /// link, so under a non-WHOOP active device a non-nil `ringPct` is a reading from the ring that is
-        /// live right now and is drawn as such; nil (no ring, or none has reported yet) keeps the control
-        /// off the header. `ringCharging` is the ring's charger state (`OuraWearState.charging`), the only
-        /// charging evidence a ring gives. Same resolution `LiveConsoleReadout.batteryPercent` applies.
+        /// A non-WHOOP device may report its OWN charge into `ringPct`, so under a non-WHOOP active device
+        /// a non-nil `ringPct` is a reading from that device and is drawn as such; nil (none has reported)
+        /// keeps the control off the header. `ringCharging` is that device's charger state. No shipped
+        /// source reports either today, so callers pass nil / false. Same resolution
+        /// `LiveConsoleReadout.batteryPercent` applies.
         ///
         /// No default values on purpose. A defaulted flag is one a future call site can forget, and
         /// forgetting it reinstates exactly this bug in a form that still compiles.
@@ -2896,8 +2891,8 @@ private struct LiquidBatteryButton: View {
             connected: live.connected,
             batteryPct: live.batteryPct,
             charging: live.charging,
-            ringPct: live.ouraBatteryPct,
-            ringCharging: live.ouraWearState == .charging
+            ringPct: nil,
+            ringCharging: false
         )
     }
 

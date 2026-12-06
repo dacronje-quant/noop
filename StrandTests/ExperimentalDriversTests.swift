@@ -69,13 +69,9 @@ final class ExperimentalDriversTests: XCTestCase {
 
     func testGarminRecognitionDoesNotCaptureOtherBrands() {
         XCTAssertEqual(ExperimentalBrand.recognise(name: "Amazfit GTS"), .amazfit)
-        for name in ["Polar H10", "Wahoo TICKR", "Some Random Speaker", "", "   "] {
+        for name in ["Oura Ring", "Polar H10", "Wahoo TICKR", "Some Random Speaker", "", "   "] {
             XCTAssertNil(ExperimentalBrand.recognise(name: name), name)
         }
-    }
-
-    func testRecogniseOura() {
-        XCTAssertEqual(ExperimentalBrand.recognise(name: "Oura Ring"), .oura)
     }
 
     /// An unrecognised name returns nil — no wrong guess. (A Polar HR strap is the GENERIC path, not this
@@ -86,10 +82,7 @@ final class ExperimentalDriversTests: XCTestCase {
         XCTAssertNil(ExperimentalBrand.recognise(name: "Some Random Speaker"))
     }
 
-    /// Oura is the only experimental brand with NO live HR — it must route to file import, not a fake live
-    /// connect. The others can attempt live HR.
-    func testOnlyOuraCannotStreamLive() {
-        XCTAssertFalse(ExperimentalBrand.oura.canStreamLiveHR)
+    func testExperimentalBrandsCanStreamLiveHR() {
         XCTAssertTrue(ExperimentalBrand.amazfit.canStreamLiveHR)
         XCTAssertTrue(ExperimentalBrand.miBand.canStreamLiveHR)
         XCTAssertTrue(ExperimentalBrand.garmin.canStreamLiveHR)

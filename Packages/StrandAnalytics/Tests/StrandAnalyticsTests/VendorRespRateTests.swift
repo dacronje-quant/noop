@@ -38,8 +38,8 @@ final class VendorRespRateTests: XCTestCase {
                           bpms: [Double] = [14.25, 14.5, 14.625, 14.75, 15.0]) -> [RespSample] {
         stride(from: 0, to: durationS, by: everyS).enumerated().map { i, off in
             RespSample(ts: start + off,
-                       raw: OuraRespScale.milliBpm(fromBreathsPerMin: bpms[i % bpms.count]),
-                       unit: OuraRespScale.unitTag)
+                       raw: Int((bpms[i % bpms.count] * AnalyticsEngine.vendorRespMilliBpmPerBpm).rounded()),
+                       unit: "milli_bpm")
         }
     }
 

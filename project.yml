@@ -6,12 +6,12 @@ options:
   groupSortPosition: top
   # Base/development language. The in-source UI strings are authored in English (US);
   # the String Catalog (Strand/Resources/Localizable.xcstrings) carries this as the
-  # source language and is where additional languages are added.
+  # source language for this English-only build.
   developmentLanguage: en
 # Project-level xcconfig: Xcode layers this beneath every target's OWN configFiles (a target-level
 # xcconfig only shadows keys it redefines itself), so this is the one place BUNDLE_ID_PREFIX is
-# defined — every target picks it up automatically, including Strand/StrandTests/NOOPiOS, which also
-# carry Strand/Oura/OuraConfig.xcconfig for their unrelated Oura credentials. See Config/BundleId.xcconfig.
+# defined — every target picks it up automatically, including Strand/StrandTests/NOOPiOS.
+# See Config/BundleId.xcconfig.
 configFiles:
   Debug: Config/BundleId.xcconfig
   Release: Config/BundleId.xcconfig
@@ -56,10 +56,6 @@ packages:
     path: Packages/StrandImport
   StrandDesign:
     path: Packages/StrandDesign
-  # Clean-room local Oura ring BLE protocol (framing, auth, decoders, driver). Pure value types,
-  # zero CoreBluetooth, so it stays headless/JVM-testable; the app target imports it for OuraLiveSource.
-  OuraProtocol:
-    path: Packages/OuraProtocol
   # Clean-room local Polar sensor facts: model identification + PMD stream capability catalog (pure value
   # types, zero CoreBluetooth, headless/JVM-testable). The app target imports it so StandardHRSource can
   # log which Polar model a connecting strap is, and the Test Centre can auto-detect it from the paired
@@ -91,13 +87,6 @@ targets:
       # The stress screen is shared with iOS and prints levels through the widget's parity formatter,
       # so its Foundation-only trace model belongs to the macOS app module as well.
       - StrandiOSShared/StressTrace.swift
-    # Oura BYO-app OAuth credentials. OuraConfig.xcconfig is a tracked wrapper that optionally
-    # includes the untracked, gitignored Strand/Oura/OuraSecrets.xcconfig (template at
-    # OuraSecrets.example.xcconfig) — absent secrets leave the $(OURA_*) references in the
-    # info.properties below empty, which disables the Oura Cloud lane at runtime.
-    configFiles:
-      Debug: Strand/Oura/OuraConfig.xcconfig
-      Release: Strand/Oura/OuraConfig.xcconfig
     info:
       path: Strand/Resources/Info.plist
       properties:
@@ -115,13 +104,8 @@ targets:
         # HTTPS endpoints are unaffected. No arbitrary-loads blanket exemption.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-        # Oura BYO-app OAuth credentials (values come from configFiles above); read at runtime via
-        # OuraCredentials.fromBundle. Absent/blank values cleanly disable the Connect-Oura lane.
-        OURA_CLIENT_ID: $(OURA_CLIENT_ID)
-        OURA_CLIENT_SECRET: $(OURA_CLIENT_SECRET)
-        OURA_REDIRECT_URI: $(OURA_REDIRECT_URI)
-        # Registers the noop:// URL scheme so ASWebAuthenticationSession's OAuth redirect
-        # (noop://oura/callback) reaches OuraOAuthProvider instead of bouncing off the OS.
+        # Registers the noop:// URL scheme for the Shortcuts health-import deep link
+        # (noop://import-health, see ShortcutHealthImport).
         CFBundleURLTypes:
           - CFBundleURLSchemes: [noop]
     entitlements:
@@ -156,7 +140,6 @@ targets:
       - package: StrandDesign
       - package: MarkdownUI
       - package: ZIPFoundation
-      - package: OuraProtocol
       - package: PolarProtocol
   StrandTests:
     type: bundle.unit-test
@@ -178,16 +161,10 @@ targets:
       # And the widget cost counters, for the same reason again: pure, iOS-only, and the arithmetic is
       # exactly the part that has been wrong twice on the Android side.
       - StrandiOSShared/WidgetTelemetry.swift
-    # Same wrapper as the app target, so the OURA_CLOUD_IMPORT-gated Oura tests compile exactly
-    # when the app's Oura lane does (flag + creds both come from the untracked OuraSecrets.xcconfig).
-    configFiles:
-      Debug: Strand/Oura/OuraConfig.xcconfig
-      Release: Strand/Oura/OuraConfig.xcconfig
     dependencies:
       - target: Strand
       - package: WhoopProtocol
       - package: WhoopStore
-      - package: OuraProtocol
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -232,10 +209,6 @@ targets:
           - "Resources/Info.plist"
           - "Resources/NOOP.entitlements"
       - path: StrandiOSShared
-    # Same tracked wrapper as the macOS target (Strand/Oura/ is shared, not per-platform).
-    configFiles:
-      Debug: Strand/Oura/OuraConfig.xcconfig
-      Release: Strand/Oura/OuraConfig.xcconfig
     info:
       path: StrandiOS/Resources/Info.plist
       properties:
@@ -321,13 +294,8 @@ targets:
         # Both keys are required for the folder to actually appear in Files.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        # Oura BYO-app OAuth credentials (values come from configFiles above); read at runtime via
-        # OuraCredentials.fromBundle. Absent/blank values cleanly disable the Connect-Oura lane.
-        OURA_CLIENT_ID: $(OURA_CLIENT_ID)
-        OURA_CLIENT_SECRET: $(OURA_CLIENT_SECRET)
-        OURA_REDIRECT_URI: $(OURA_REDIRECT_URI)
-        # Registers the noop:// URL scheme so ASWebAuthenticationSession's OAuth redirect
-        # (noop://oura/callback) reaches OuraOAuthProvider instead of bouncing off the OS.
+        # Registers the noop:// URL scheme for the Shortcuts health-import deep link
+        # (noop://import-health, see ShortcutHealthImport).
         CFBundleURLTypes:
           - CFBundleURLSchemes: [noop]
     entitlements:

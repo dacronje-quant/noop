@@ -675,33 +675,6 @@ object NoopPrefs {
         of(context).edit().putBoolean(KEY_POLAR_DEBUG_LOGGING, enabled).apply()
     }
 
-    /** #1284 residual 3 (EXPERIMENTAL, default OFF): generation-side 0x49-onset keying for Oura sleep. When
-     *  on, an Oura hypnogram persist keys its startTs on the rounded 0x49 onset and a completeness guard
-     *  suppresses/replaces a duplicate re-serve BEFORE it is banked. A hardware-validation toggle; no effect
-     *  without an Oura ring. Twin of iOS AppModel.ouraOnsetKeyingKey. */
-    const val KEY_OURA_ONSET_KEYING = "noop.ouraOnsetKeying"
-
-    fun ouraOnsetKeying(context: Context): Boolean =
-        of(context).getBoolean(KEY_OURA_ONSET_KEYING, false)
-
-    fun setOuraOnsetKeying(context: Context, enabled: Boolean) {
-        of(context).edit().putBoolean(KEY_OURA_ONSET_KEYING, enabled).apply()
-    }
-
-    /** Oura packed-notification A/B (EXPERIMENTAL, default OFF): send the official app's SetNotification mask
-     *  `1c 01 ff` at the next connect instead of NOOP's `3f`. The ring packs ~10 packets per notification for
-     *  the official app (9x the drain throughput) and NOOP's session never gets that shape; the mask is the
-     *  first candidate switch (OURA_PROTOCOL.md s2.3). Read once per connect, so turning it off restores `3f`
-     *  on the next session — nothing persists on the ring. Twin of iOS AppModel.ouraNotifyMaskFullKey. */
-    const val KEY_OURA_NOTIFY_MASK_FULL = "noop.ouraNotifyMaskFull"
-
-    fun ouraNotifyMaskFull(context: Context): Boolean =
-        of(context).getBoolean(KEY_OURA_NOTIFY_MASK_FULL, false)
-
-    fun setOuraNotifyMaskFull(context: Context, enabled: Boolean) {
-        of(context).edit().putBoolean(KEY_OURA_NOTIFY_MASK_FULL, enabled).apply()
-    }
-
     /** #1121: whether the opt-in "detailed capture" rolling strap-log file is on. Persisted so capture
      *  RESUMES after the process is killed (AppViewModel re-arms the BLE client from this on launch). */
     const val KEY_DETAILED_CAPTURE = "noop.detailedCapture"
@@ -1627,25 +1600,6 @@ fun NoopRoot() {
     // bell in the Today header surfaces it; the inbox row deep-links to the full changelog read.
     LaunchedEffect(onboarded) {
         if (onboarded) UpdateStore.from(context).seedWhatsNewIfNeeded()
-        // #1659: a sideloaded build has no store to update it, so the most NOOP can do is NOTICE a
-        // release and say so in the same inbox. On by default and switchable off in Settings — see
-        // UpdateAvailability.DEFAULT_ENABLED.
-        //
-        // Gated on onboarding AND terms, matching both Swift hooks: a default-on check must not reach the
-        // network during first run, nor while a returning user is looking at a re-prompted clickwrap —
-        // the Terms gate below sits AFTER this effect, so `onboarded` alone would not have held it back.
-        // Read from prefs rather than the `acceptedTerms` state, which is not declared until after this
-        // block.
-        //
-        // No re-entrancy guard here, unlike the Swift twin's `inFlight`: LaunchedEffect does not re-run on
-        // recomposition, only when its key changes, so this cannot fire twice for one launch. `.onAppear`
-        // gives no such promise, which is why the Swift side needs the flag. Moving this call anywhere
-        // that re-runs (a plain composable body, a keyless effect) would need the guard back.
-        val termsCurrent =
-            prefs.getString(NoopPrefs.KEY_ACCEPTED_TERMS_VERSION, "") == Terms.CURRENT_VERSION
-        if (onboarded && termsCurrent) {
-            com.noop.update.UpdateWatch.runIfDue(context, BuildConfig.VERSION_NAME)
-        }
     }
 
     // Terms acknowledgment gate, over EVERYTHING (before onboarding/pairing/Bluetooth) until the

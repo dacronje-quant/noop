@@ -225,13 +225,7 @@ final class IntelligenceEngine: ObservableObject {
         /// where `rr` is in scope and replayed through `diagnosticSink` in pass 2 (which is main-actor
         /// isolated). nil when the night has no in-sleep R-R.
         let hrvDiag: String?
-        /// #103/queue-11a: the nightly SpO₂ candidate mean for this day, computed off the main actor when
-        /// the SpO₂ candidate display toggle is ON. A WHOOP owner gets the `spo2_candidate_82` V18Aux
-        /// byte mean (unchanged); an Oura owner gets the ring's ceiling@100 `0x6F` mean
-        /// (`AnalyticsEngine.nightlySpo2CeilingMean`, queue 11a). nil when the toggle is OFF or the
-        /// night has no in-band reading for its owner's device. Written to metricSeries as
-        /// "spo2_candidate" under the "-noop" device ID in pass 2 — same key for both devices, since the
-        /// series is always read scoped to one device's own computed ID.
+        /// Optional nightly mean from the WHOOP 5/MG V18Aux stream (#103).
         let spo2Candidate: Int?
         /// #1118: whether this night's in-sleep R-R is OVER-COUNTED (`crossSecondOverCount` /
         /// `sameSecondOverCount`) — the WHOOP-4.0 two-optical-channel artifact that inflates R-R and
@@ -1319,23 +1313,9 @@ final class IntelligenceEngine: ObservableObject {
                 let strictWhoop5RR = (try? await store.isWhoop5RRSource(deviceId: owner,
                     unlabelledAliasOfWhoop5: activeWhoop5RR && owner == Repository.whoopSource)) ?? true
                 let rr = await rrWindow.rows(owner: owner, from: from, to: to, allowReuse: !strictWhoop5RR)
-                // `forScoring` drops an Oura ring's respiration rows: those are the ring's OWN per-window
-                // RATE (0x6A, milli-bpm, ~1 row per 5 min), stored as instrumentation, while the stager
-                // reads this stream as a ~1 Hz raw ADC waveform. Refusing by provenance keeps the
-                // instrumentation out of every scored path by construction rather than by cadence luck.
-                // A WHOOP owner is unaffected, and this day scores exactly as it did before those rows
-                // existed. See `OuraRespScale.forScoring`.
-                // ONE read, TWO consumers, and they must not be confused for each other. `forScoring`
-                // strips an Oura ring's rows from the STAGER's input: the stager reads this stream as a
-                // ~1 Hz raw ADC waveform and peak-detects it, and the ring's rows are a per-window RATE —
-                // the wrong shape, however good the rate. `forVendorRate` hands those same rows to
-                // `analyzeDay` as what they are: the device's OWN measured respiratory rate, which
-                // becomes the night's `respRateBpm` instead of the RSA estimate. A WHOOP owner gets the
-                // rows in the first list and nothing in the second, so its night is unchanged.
-                let respRows = (try? await store.respSamples(deviceId: owner, from: from, to: to,
-                                                             limit: 200_000)) ?? []
-                let resp = OuraRespScale.forScoring(respRows, deviceId: owner)
-                let vendorResp = OuraRespScale.forVendorRate(respRows, deviceId: owner)
+                // The strap's ~1 Hz raw respiration ADC waveform, which the stager peak-detects. Mirrors Kotlin.
+                let resp = (try? await store.respSamples(deviceId: owner, from: from, to: to,
+                                                         limit: 200_000)) ?? []
                 let grav = (try? await store.gravitySamples(deviceId: owner, from: from, to: to,
                                                             limit: StreamReadCap.gravity)) ?? []
                 let steps = (try? await store.stepSamples(deviceId: owner, from: from, to: to, limit: 200_000)) ?? []
@@ -1541,7 +1521,7 @@ final class IntelligenceEngine: ObservableObject {
                 let res = AnalyticsEngine.analyzeDay(day: day,
                                                      strainDiag: { strainDiagLines.append($0) },
                                                      hr: hr, rr: rr, resp: resp,
-                                                     vendorResp: vendorResp, gravity: grav,
+                                                     gravity: grav,
                                                      steps: steps, dayHr: dayHr, daySteps: daySteps,
                                                      stepExclusions: stepExclusionSpans.filter {
                                                          $0.lowerBound < dayStart + 2 * 86_400
@@ -1810,37 +1790,18 @@ final class IntelligenceEngine: ObservableObject {
                                                             beatAccurate: respGateAcc,
                                                             rrIntegrity: respGateIntegrity)
                 // #103/queue-11a: SpO₂ candidate nightly mean. Only computed when the display toggle is
-                // ON, and the transform is device-conditional (#1086-style brand lookup, matching
-                // `skinTempWornToleranceSec`'s idiom just above): a WHOOP owner averages the in-band
-                // (70–100) `spo2_candidate_82` V18Aux byte; an Oura owner averages the ring's own `0x6F`
-                // SpO2 (`spo2`, already fetched above for `nightlySpo2RawMeans`) through the ceiling@100
-                // transform — see `AnalyticsEngine.nightlySpo2CeilingMean`'s doc for why ceiling@100 is
-                // queue 11a's starting choice. nil on a WHOOP 4.0 (no v18 aux stream) with no candidate
-                // decode, an Oura night with no in-window plausible sample, or when the toggle is OFF.
+                // ON: averages the in-band (70–100) `spo2_candidate_82` V18Aux byte. nil on a WHOOP 4.0
+                // (no v18 aux stream) with no candidate decode, or when the toggle is OFF.
                 // The mean is written to metricSeries as "spo2_candidate" in pass 2, never to `spo2Pct` —
                 // the guard test `testHistoricalV18OpticalFieldsAreNotNamedPhysiologically` enforces that
                 // boundary for the WHOOP path.
                 var spo2CandidateMean: Int? = nil
                 if spo2CandidateDisplayOn {
-                    // Through the catalog, NOT `regDevices…?.brand == "Oura"`. Kotlin resolves this with
-                    // `DeviceBrandCatalog.isOura(owner)` — id-PREFIX to `sourceKind` — and the Swift twin is
-                    // byte-identical, so the brand-string compare that shipped here made the two platforms
-                    // key on different things: a device with an `oura-` id but no registry row (or a row
-                    // whose brand text differs) was Oura on Android and not on iOS, so Android computed the
-                    // ceiling@100 candidate and iOS did not. `Repository.activeDeviceIsOura` already routes
-                    // through the catalog for exactly this reason ("rather than an ad-hoc 'oura' literal").
-                    let ownerIsOura = DeviceBrandCatalog.isOura(owner)
-                    if ownerIsOura {
-                        if let cand = AnalyticsEngine.nightlySpo2CeilingMean(res.sleepSessions, spo2: spo2) {
+                    let auxSamples = (try? await store.v18AuxSamples(
+                        deviceId: owner, from: from, to: to, limit: 200_000)) ?? []
+                    if !auxSamples.isEmpty {
+                        if let cand = AnalyticsEngine.nightlySpo2CandidateMean(res.sleepSessions, aux: auxSamples) {
                             spo2CandidateMean = cand.mean
-                        }
-                    } else {
-                        let auxSamples = (try? await store.v18AuxSamples(
-                            deviceId: owner, from: from, to: to, limit: 200_000)) ?? []
-                        if !auxSamples.isEmpty {
-                            if let cand = AnalyticsEngine.nightlySpo2CandidateMean(res.sleepSessions, aux: auxSamples) {
-                                spo2CandidateMean = cand.mean
-                            }
                         }
                     }
                 }
@@ -3191,17 +3152,12 @@ final class IntelligenceEngine: ObservableObject {
         return DeviceFamily.forRegistryDevice(model: d?.model, brand: d?.brand) ?? .whoop5
     }
 
-    /// #1467: the skin-temp "worn" gate's timestamp tolerance for `owner` — 0 (exact match) for a WHOOP
-    /// strap, whose HR and skin-temp are one co-sampled 1 Hz stream, so this is byte-identical to before
-    /// this change for every WHOOP night. An Oura ring streams the two on independent clocks (dense HR,
-    /// ~1/min skin-temp), so an exact-second match only ever caught ~40-55% of real worn samples — every
-    /// one of 7 straight real nights landed just under `minSkinTempSamples`, ground-truthed against the
-    /// Oura app's own reported skin-temp trend (queue 11b, `worklog/BOARD.md`). Same registry lookup
-    /// `skinTempFamily` uses; deliberately its own small helper rather than folding into `DeviceFamily`,
-    /// which has no Oura case (#1086) and a tolerance-in-seconds isn't a temperature-scale concern.
+    /// #1467: the skin-temp "worn" gate's timestamp tolerance for `owner` — 0 (exact match): a WHOOP
+    /// strap's HR and skin-temp are one co-sampled 1 Hz stream. Kept as the one seam a device with
+    /// independent HR / skin-temp clocks would widen. Twin of the Kotlin default
+    /// `DayOwnerSource.skinTempWornToleranceSec`, which also returns 0.
     nonisolated static func skinTempWornToleranceSec(forOwner owner: String, devices: [PairedDevice]) -> Int {
-        devices.first(where: { $0.id == owner })?.brand == "Oura"
-            ? AnalyticsEngine.defaultOuraWornToleranceSec : 0
+        0
     }
 
     /// #137: re-score under-sampled manual workouts. A `manual` workout is scored from the live HR

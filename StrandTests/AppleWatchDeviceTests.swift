@@ -123,7 +123,7 @@ final class AppleWatchDeviceTests: XCTestCase {
             addedAt: 1000, lastSeenAt: 2000)
         let oura = PairedDevice(
             id: "oura-123", brand: "Oura", model: "Ring 4", peripheralId: "BLE-456",
-            sourceKind: .oura, capabilities: [.hr, .hrv], status: .active,
+            sourceKind: .liveBLE, capabilities: [.hr, .hrv], status: .active,
             addedAt: 1000, lastSeenAt: 2000)
 
         XCTAssertFalse(AppleWatchDevice.shouldAutoActivate(

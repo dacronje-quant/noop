@@ -2,9 +2,7 @@ package com.noop.analytics
 
 import java.util.Locale
 import com.noop.data.DailyMetric
-import com.noop.data.DeviceBrandCatalog
 import com.noop.data.MetricSeriesRow
-import com.noop.data.OuraRespScale
 import com.noop.data.ScoreInputProvenanceRow
 import com.noop.data.SleepSession
 import com.noop.data.Vo2MaxEstimator
@@ -284,10 +282,8 @@ object IntelligenceEngine {
     /**
      * The nightly SpO2 CANDIDATE for one scored day, or null when there is none.
      *
-     * A WHOOP owner averages the in-band `spo2_candidate_82` V18Aux byte; an Oura owner averages the ring's
-     * own `0x6F` SpO2 through the ceiling@100 transform (see [AnalyticsEngine.nightlySpo2CeilingMean] for
-     * why that is queue 11a's starting choice). Null on a WHOOP 4.0 with no v18 aux stream, an Oura night
-     * with no in-window plausible sample, or when the caller's toggle is off — the caller gates that.
+     * Averages the in-band `spo2_candidate_82` V18Aux byte. Null on a WHOOP 4.0 with no v18 aux stream,
+     * or when the caller's toggle is off — the caller gates that.
      *
      * Extracted from `analyzeRecentOnCpu` purely for bytecode headroom (#1524); behaviour is unchanged.
      * Never written to `spo2Pct` and never scored — the caller persists it to the `spo2_candidate`
@@ -297,13 +293,9 @@ object IntelligenceEngine {
         repo: WhoopRepository,
         owner: String,
         sessions: List<DetectedSleep>,
-        spo2: List<com.noop.data.Spo2Sample>,
         from: Long,
         to: Long,
     ): Int? {
-        if (DeviceBrandCatalog.isOura(owner)) {
-            return AnalyticsEngine.nightlySpo2CeilingMean(sessions, spo2)?.first
-        }
         val auxSamples = repo.v18AuxSamples(owner, from, to, STREAM_LIMIT)
         if (auxSamples.isEmpty()) return null
         return AnalyticsEngine.nightlySpo2CandidateMean(sessions, auxSamples)?.first
@@ -1050,16 +1042,8 @@ object IntelligenceEngine {
             }
             val rr = readRrWindow(rrWindow, repo, owner, from, to,
                 activeWhoop5RR && owner == com.noop.data.WhoopRepository.WHOOP_SOURCE)
-            // ONE read, TWO consumers, and they must not be confused for each other. `forScoring` strips
-            // an Oura ring's rows from the STAGER's input: the stager reads this stream as a ~1 Hz raw ADC
-            // waveform and peak-detects it, and the ring's rows are a per-window RATE — the wrong shape,
-            // however good the rate. `forVendorRate` hands those same rows to analyzeDay as what they
-            // are: the device's OWN measured respiratory rate, which becomes the night's `respRateBpm`
-            // instead of the RSA estimate. A WHOOP owner gets the rows in the first list and nothing in
-            // the second, so its night is unchanged. Mirrors Swift.
-            val respRows = repo.respSamples(owner, from, to, STREAM_LIMIT)
-            val resp = OuraRespScale.forScoring(respRows, owner)
-            val vendorResp = OuraRespScale.forVendorRate(respRows, owner)
+            // The strap's ~1 Hz raw respiration ADC waveform, which the stager peak-detects. Mirrors Swift.
+            val resp = repo.respSamples(owner, from, to, STREAM_LIMIT)
             val grav = repo.gravitySamplesForDevice(owner, from, to, StreamReadCap.GRAVITY)
             val steps = repo.stepSamples(owner, from, to, STREAM_LIMIT)
             val skinReads = readDaySkinAndWristOff(
@@ -1191,7 +1175,6 @@ object IntelligenceEngine {
                 hr = hr,
                 rr = rr,
                 resp = resp,
-                vendorResp = vendorResp,
                 gravity = grav,
                 steps = steps,
                 dayHr = dayHr,
@@ -1446,21 +1429,16 @@ object IntelligenceEngine {
             // floor (no matched sleep) logs nil and the line is skipped. Logging only , no scoring change.
             // Counts/bpm only; no timestamps or PII (the diag sink also scrubs). Byte-identical to Swift.
             for (l in rhrDiagLines(day, res.daily.restingHr, hr, res.sleepSessions)) dayDiag(l)
-            // #103/queue-11a: SpO₂ candidate nightly mean. Only computed when the display toggle is ON,
-            // and the transform is device-conditional (com.noop.data.DeviceBrandCatalog.isOura, same
-            // idiom OuraRespScale.isRingRateStream uses): a WHOOP owner averages the in-band (70–100)
-            // `spo2_candidate_82` V18Aux byte; an Oura owner averages the ring's own `0x6F` SpO2 (`spo2`,
-            // already fetched above for `nightlySpo2RawMeans`) through the ceiling@100 transform — see
-            // `AnalyticsEngine.nightlySpo2CeilingMean`'s doc for why ceiling@100 is queue 11a's starting
-            // choice. null on a WHOOP 4.0 (no v18 aux stream) with no candidate decode, an Oura night with
-            // no in-window plausible sample, or when the toggle is OFF. Persisted to metricSeries as
+            // #103/queue-11a: SpO₂ candidate nightly mean. Only computed when the display toggle is ON:
+            // averages the in-band (70–100) `spo2_candidate_82` V18Aux byte. null on a WHOOP 4.0 (no v18
+            // aux stream) with no candidate decode, or when the toggle is OFF. Persisted to metricSeries as
             // "spo2_candidate" in pass 2, never to `spo2Pct`.
             if (spo2CandidateDisplay) {
                 // Lifted into [spo2CandidateMean] rather than inlined: `analyzeRecentOnCpu` sits within ~100
                 // bytes of the JVM's 64 KB per-method ceiling, and this block plus the #1575 trace recorders
                 // put the JaCoCo-instrumented size 30 bytes OVER the budget #1524 guards. Neither change
                 // exceeded it alone — only together, which no single PR's CI could see.
-                spo2CandidateMean(repo, owner, res.sleepSessions, spo2, from, to)?.let {
+                spo2CandidateMean(repo, owner, res.sleepSessions, from, to)?.let {
                     spo2CandidateByDay[res.daily.day] = it
                 }
             }

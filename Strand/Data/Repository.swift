@@ -171,13 +171,6 @@ final class Repository: ObservableObject {
     /// save silently matches nothing.
     private var sleepOwnerIds: [String] { computedReadIds + importedReadIds }
 
-    /// True when the ACTIVE strap is an Oura ring, resolved from its registry id prefix against the canonical
-    /// brand table (`DeviceBrandCatalog.idPrefix`) rather than an ad-hoc "oura" literal. The device registry
-    /// mints every non-WHOOP id as "<idPrefix>-<uuid>", so the stored id's prefix IS its brand key. Read/UI
-    /// side only — it lets the sleep surfaces name an Oura night's provenance "Oura" (a ring-PROVIDED
-    /// hypnogram) instead of the generic "On-device", and flag the split as the ring's RAW on-device stages.
-    /// Not a stored value and never crosses `.noopbak`, so no Android twin is required.
-    var activeDeviceIsOura: Bool { DeviceBrandCatalog.isOura(deviceId) }
     private var store: WhoopStore?
 
     /// Daily metrics (recovery/strain/sleep/HRV/RHR…) over the recent window, oldest→newest.
@@ -1765,12 +1758,7 @@ final class Repository: ObservableObject {
         guard inWindowGravity >= max(20, windowSeconds / 120) else { return nil }
         let hr = (try? await store.hrSamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
         let rr = (try? await store.rrIntervals(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
-        // Same provenance refusal as the nightly scan (`IntelligenceEngine`): an Oura ring's respiration
-        // rows are its own per-window RATE stored as instrumentation, not the ~1 Hz raw ADC waveform this
-        // stager reads, so they never reach a re-stage either. See `OuraRespScale.forScoring`.
-        let resp = OuraRespScale.forScoring(
-            (try? await store.respSamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? [],
-            deviceId: deviceId)
+        let resp = (try? await store.respSamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
         // Read only when the refinement below might actually use it (see `useMotionAwareWake`) — a plain
         // read cost, but no point paying it on the (default) off path.
         let useMotionAwareWake = PuffinExperiment.motionAwareWakeEnabled
@@ -1865,7 +1853,7 @@ final class Repository: ObservableObject {
     /// A metric the Deep Timeline can plot. HR is the always-present hero (adaptively downsampled);
     /// the rest are lower-frequency raw-sample streams shown where the strap offloaded them.
     enum TimelineMetric: String, CaseIterable, Identifiable, Sendable {
-        case hr, hrv, spo2, skinTemp, respiration, motion, bandSleepState, ouraMovement
+        case hr, hrv, spo2, skinTemp, respiration, motion, bandSleepState
         var id: String { rawValue }
 
         /// User-facing pill label.
@@ -1885,11 +1873,6 @@ final class Repository: ObservableObject {
             // NOT a stage NOOP trusts as truth — the pill names it "Band Sleep State" so it can't be
             // mistaken for the derived stages.
             case .bandSleepState: return String(localized: "Band Sleep State")
-            // The Oura ring's OWN per-window motion: seconds of movement in each ~30 s window (0x47,
-            // OURA_MOTION events). An honest ACTIVITY signal — NOT gravity magnitude (the ring sends no
-            // continuous gravity) and NEVER a step count. Empty for a WHOOP strap. Labelled "Movement" so
-            // it can't be mistaken for the derived stages or for steps.
-            case .ouraMovement: return String(localized: "Movement")
             }
         }
     }
@@ -2144,13 +2127,10 @@ final class Repository: ObservableObject {
                 s.map { Self.timelinePoint($0.ts, skinTempCelsius(raw: $0.raw, family: family)) }
             }.value
         case .respiration:
-            // Two quantities share this table: a WHOOP's raw respiration ADC waveform (plotted verbatim,
-            // as before) and an Oura ring's own per-window RATE in milli-bpm (0x6A instrumentation), which
-            // is scaled back to breaths/min so the track reads as ~14–16 instead of ~14,375.
-            // `OuraRespScale` is the single place that mapping lives.
+            // The strap's raw respiration ADC waveform, plotted verbatim. Mirrors Kotlin.
             let s = (try? await store.respSamples(deviceId: source, from: from, to: to, limit: 200_000)) ?? []
             return await Task.detached(priority: .utility) {
-                s.map { Self.timelinePoint($0.ts, OuraRespScale.displayValue(raw: $0.raw, deviceId: source)) }
+                s.map { Self.timelinePoint($0.ts, Double($0.raw)) }
             }.value
         case .motion:
             // Gravity vector magnitude as a coarse movement signal (1 g at rest).
@@ -2167,18 +2147,6 @@ final class Repository: ObservableObject {
             let s = (try? await store.sleepStateSamples(deviceId: source, from: from, to: to)) ?? []
             return await Task.detached(priority: .utility) {
                 s.map { Self.timelinePoint($0.ts, Double($0.state)) }
-            }.value
-        case .ouraMovement:
-            // The ring's OWN per-window motion from OURA_MOTION events (0x47, movement-gated): plot
-            // `motion_seconds` (0 when still, up to 31 s of movement in the ~30 s window). An honest
-            // activity track, NEVER scored and NEVER a step count; empty for a WHOOP strap (no such events).
-            let evs = (try? await store.events(deviceId: source, from: from, to: to, limit: 200_000)) ?? []
-            return await Task.detached(priority: .utility) {
-                evs.compactMap { e -> TrendPoint? in
-                    guard e.kind == OuraStreamMapping.motionEventKind,
-                          let ms = e.payload["motion_seconds"]?.intValue else { return nil }
-                    return Self.timelinePoint(e.ts, Double(ms))
-                }
             }.value
         }
     }

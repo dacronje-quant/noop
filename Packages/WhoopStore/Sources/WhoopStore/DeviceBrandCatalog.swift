@@ -10,21 +10,21 @@ import Foundation
 /// the advertised-name tokens per call site (previously duplicated across `ExperimentalBrand.recognise` and
 /// two copies of the wizard's `brandGuess`).
 public struct DeviceBrandSpec: Sendable, Equatable {
-    /// Display + stored `PairedDevice.brand` string ("Polar", "Amazfit", "Oura", …).
+    /// Display + stored `PairedDevice.brand` string ("Polar", "Amazfit", …).
     public let brand: String
     /// Lowercased, diacritic-folded advertised-name substrings that identify this brand. Checked in `all`
     /// order (most specific first) so a Huami sub-brand like Mi Band wins over the broader Amazfit tokens.
     public let nameTokens: [String]
     /// The routing kind stored on the device (drives `SourceCoordinator.makeSource`). `.liveBLE` for a brand
-    /// whose live HR is the standard 0x180D broadcast (generic straps + Garmin); `.huami` / `.oura` for the
-    /// experimental custom-protocol sources.
+    /// whose live HR is the standard 0x180D broadcast (generic straps + Garmin); `.huami` for the
+    /// experimental custom-protocol source.
     public let sourceKind: SourceKind
-    /// The registry id prefix for a device of this brand ("huami", "oura", "garmin", "strap").
+    /// The registry id prefix for a device of this brand ("huami", "garmin", "strap").
     public let idPrefix: String
-    /// Whether this brand can stream LIVE heart rate at all in NOOP. `false` for Oura (no open live stream)
-    /// — the wizard routes those to import instead of pretending to connect.
+    /// Whether this brand can stream LIVE heart rate at all in NOOP. A brand without an open live stream is
+    /// routed to import instead of pretending to connect.
     public let canStreamLiveHR: Bool
-    /// True for the opt-in EXPERIMENTAL tier (Amazfit / Mi Band / Garmin / Oura); false for the shipped
+    /// True for the opt-in EXPERIMENTAL tier (Amazfit / Mi Band / Garmin); false for the shipped
     /// generic HR straps (Polar / Wahoo / …). `ExperimentalBrand.recognise` returns only these.
     public let isExperimentalTier: Bool
 
@@ -52,8 +52,6 @@ public enum DeviceBrandCatalog {
         DeviceBrandSpec(brand: "Garmin",
                         nameTokens: ["garmin", "forerunner", "fenix", "vivoactive", "venu", "instinct", "epix", "vivosmart", "hrm"],
                         sourceKind: .liveBLE, idPrefix: "garmin", canStreamLiveHR: true, isExperimentalTier: true),
-        DeviceBrandSpec(brand: "Oura", nameTokens: ["oura"],
-                        sourceKind: .oura, idPrefix: "oura", canStreamLiveHR: false, isExperimentalTier: true),
         // Shipped generic HR straps — standard 0x180D broadcast, labelled for display only. All route as a
         // generic live-BLE strap; the wizard picks these through the "Heart-rate strap" type.
         DeviceBrandSpec(brand: "Polar", nameTokens: ["polar"],
@@ -80,13 +78,5 @@ public enum DeviceBrandCatalog {
     /// its facts (capability/routing) from this table rather than re-declaring them.
     public static func spec(forBrand brand: String) -> DeviceBrandSpec? {
         all.first { $0.brand == brand }
-    }
-
-    /// True when a registry deviceId belongs to an Oura ring, resolved from its "<idPrefix>-" prefix against
-    /// this canonical table (never an ad-hoc "oura" literal — the registry mints every non-WHOOP id as
-    /// "<idPrefix>-<uuid>", so the prefix IS the brand key). Read/UI side only: it lets the sleep surfaces
-    /// name an Oura night's provenance "Oura". Twin of Kotlin `DeviceBrandCatalog.isOura`.
-    public static func isOura(_ deviceId: String) -> Bool {
-        all.first { deviceId.hasPrefix($0.idPrefix + "-") }?.sourceKind == .oura
     }
 }
