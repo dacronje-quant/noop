@@ -6,7 +6,7 @@ import WhoopStore
 struct RawDataCollectorView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveState
-    @StateObject private var store = RawDataSessionStore()
+    @StateObject private var store = RawDataSessionStore.shared
 
     @State private var exportingId: String?
     @State private var deleteCandidate: RawDataSessionStore.Session?
@@ -34,6 +34,7 @@ struct RawDataCollectorView: View {
             subtitle: "Record a bounded 100 Hz motion session and export its complete timeline."
         ) {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+                if let active = store.active { RecordingHeroCard(startedAtMs: active.startedAtMs) }
                 coverageCard
                 controls
                 historicalRangeCard

@@ -14,8 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.noop.R
 import com.noop.ingest.HealthWriteKind
-import com.noop.ui.theme.NoopType
-import com.noop.ui.theme.Palette
 
 /**
  * Per-data-type write switches shown under the master Health Connect writeback switch.

@@ -134,48 +134,37 @@ fun Modifier.frostedCardSurface(
     // opacity so cards fade toward the background. Reading the reactive value here makes the slider
     // live-preview. Content drawn above the surface is unaffected, so numbers/labels stay readable.
     val op = CardAppearance.opacity
-    this
-        // Elevation idiom: DARK is flat (the hairline + hue carry the edge). LIGHT raises the white card
-        // off the warm-paper canvas with a soft drop shadow — the hairline alone is too faint on paper.
-        .then(
-            if (Palette.isLight)
-                Modifier.shadow(elevation = (6f * op).dp, shape = RoundedCornerShape(cornerRadius), clip = false)
-            else Modifier
-        )
-        .drawBehind {
-            val radiusPx = cornerRadius.toPx()
-            val corner = androidx.compose.ui.geometry.CornerRadius(radiusPx, radiusPx)
-            val fill = Palette.surfaceRaised.copy(alpha = Palette.surfaceRaised.alpha * op)
+    // Bento tile (twin of Apple `NoopPanelSurface`): flat fill, no shadow, no gradient. A domain tint
+    // fills the whole tile with a soft wash of its colour and biases the rim toward it, so Charge /
+    // Effort / Rest / Stress read as coloured blocks.
+    this.drawBehind {
+        val radiusPx = cornerRadius.toPx()
+        val corner = androidx.compose.ui.geometry.CornerRadius(radiusPx, radiusPx)
+        val fill = Palette.surfaceRaised.copy(alpha = Palette.surfaceRaised.alpha * op)
+        drawRoundRect(color = fill, cornerRadius = corner)
+        if (tint == null) {
             val border = Palette.hairline.copy(alpha = Palette.hairline.alpha * op)
-
-            if (tint == null) {
-                // NEUTRAL card (iOS FrostedCardSurface tint == nil): a FLAT raised surface — no vertical
-                // bevel gradient, no accent wash, and a PLAIN hairline border (no accent bias).
-                drawRoundRect(color = fill, cornerRadius = corner)
-                drawRoundRect(color = border, cornerRadius = corner, style = Stroke(width = 1.dp.toPx()))
-            } else {
-                // TINTED card (iOS parity, 2026-06-23 "synthesis has the old blue style"): a FLAT raised
-                // surface — the SAME WHOOP grey as the neutral card, NO navy bevel gradient — carrying only
-                // a whisper of the domain tint as a diagonal hue wash so it stays in the grey family.
-                // 1) Flat raised fill — identical to the neutral card.
-                drawRoundRect(color = fill, cornerRadius = corner)
-                // 2) Faint diagonal accent hue wash over the flat fill (matches iOS FrostedCardSurface ~0.05).
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.0f to tint.copy(alpha = 0.05f * washStrength * op),
-                            0.5f to tint.copy(alpha = 0.015f * washStrength * op),
-                            1.0f to Color.Transparent,
-                        ),
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width, size.height),
-                    ),
-                    cornerRadius = corner,
-                )
-                // 3) Plain 1px hairline (no accent bias) — matches the neutral card.
-                drawRoundRect(color = border, cornerRadius = corner, style = Stroke(width = 1.dp.toPx()))
-            }
+            drawRoundRect(color = border, cornerRadius = corner, style = Stroke(width = 1.dp.toPx()))
+        } else {
+            val wash = if (Palette.isLight) BentoTile.TINT_LIGHT else BentoTile.TINT_DARK
+            val rim = if (Palette.isLight) BentoTile.RIM_LIGHT else BentoTile.RIM_DARK
+            drawRoundRect(color = tint.copy(alpha = wash * washStrength * op), cornerRadius = corner)
+            drawRoundRect(
+                color = tint.copy(alpha = rim * op),
+                cornerRadius = corner,
+                style = Stroke(width = 1.dp.toPx()),
+            )
         }
+    }
+}
+
+/** How strongly a domain tint fills and rims a Bento tile. Same values as Apple's
+ *  `NoopVisualStyle.tileTintLight/Dark` and the rim opacities in `NoopPanelSurface`. */
+object BentoTile {
+    const val TINT_LIGHT = 0.13f
+    const val TINT_DARK = 0.14f
+    const val RIM_LIGHT = 0.16f
+    const val RIM_DARK = 0.20f
 }
 
 // MARK: - NoopCard — the one card surface (Titanium & Gold frosted card, 16dp radius)
