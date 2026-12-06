@@ -57,8 +57,7 @@ extension WidgetSnapshot {
         // anchor day IS the local today: early in a fresh day today's Rest row may not exist yet, so we
         // borrow the latest value. For an anchor that is NOT today, borrowing the tail would surface a
         // DIFFERENT day's Rest as this day's (the cross-day bug), so we leave it nil. Mirrors TodayView's
-        // `restByDay[selectedDayKey] ?? (selectedDayOffset == 0 ? restSeries.last?.value : nil)` and the
-        // matching guard in WatchSessionBridge.
+        // `restByDay[selectedDayKey] ?? (selectedDayOffset == 0 ? restSeries.last?.value : nil)`.
         var restScore: Double?
         if let day {
             let restSeries = await model.repo.exploreSeries(key: "sleep_performance", source: "my-whoop")

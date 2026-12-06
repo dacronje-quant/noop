@@ -23,8 +23,6 @@ final class QuietMotionCoverageTests: XCTestCase {
         "StrandiOSShared",
         "StrandiOSWidgets",
         "Packages/StrandDesign/Sources",
-        "NOOPWatch",
-        "NOOPWatchComplications",
     ]
 
     /// A loop that never settles: an indefinitely repeating implicit animation, or a per-frame
