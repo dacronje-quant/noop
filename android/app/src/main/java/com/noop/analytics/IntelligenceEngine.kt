@@ -1,5 +1,6 @@
 package com.noop.analytics
 
+import com.noop.analytics.AnalyticsEngine.SECONDS_IN_SCORING_DAY
 import java.util.Locale
 import com.noop.data.DailyMetric
 import com.noop.data.MetricSeriesRow
@@ -217,7 +218,6 @@ object IntelligenceEngine {
     const val STREAM_LIMIT: Int = 200_000
     internal const val PHYSIOLOGICAL_STEP_PAGE_SIZE: Int = 10_000
 
-    private const val SECONDS_PER_DAY: Long = 86_400L
 
     /** Imported wearable-export source ids whose DAILY aggregates can be scored for a NOOP Charge/Rest on
      *  an import-only day (#823). Matches WearableExportImporter.Brand.deviceId. Mirrors the Swift
@@ -777,7 +777,7 @@ object IntelligenceEngine {
         // the Sleep tab resolve to the identical block. Mirrors Swift. (#547)
         val (habitualMidsleepSec, nightlyHours) = computeHabitualSleep(
             repo, importedDeviceId, computedId,
-            nowLocalMidnight - maxDays * SECONDS_PER_DAY - StreamReadCap.LOOKBACK_SECONDS, nowSeconds,
+            nowLocalMidnight - maxDays * SECONDS_IN_SCORING_DAY - StreamReadCap.LOOKBACK_SECONDS, nowSeconds,
             finishedBefore = nowLocalMidnight, offsetSec = tzOffsetSeconds,
         )
         // Wave 0 (SL1/T1): personal sleep REGULARITY + population-anchored NEED, computed ONCE from the
@@ -808,7 +808,7 @@ object IntelligenceEngine {
         val skinWornToleranceByOwner = HashMap<String, Long>()
         // #938: the WHOOP 4.0 ADC offset is per-device, not per-night. Learn one anchor per owner from the
         // whole scan window and reuse it for every night so cross-night deviations survive.
-        val skinAnchorScanFrom = nowLocalMidnight - (maxDays - 1).toLong() * SECONDS_PER_DAY - StreamReadCap.LOOKBACK_SECONDS
+        val skinAnchorScanFrom = nowLocalMidnight - (maxDays - 1).toLong() * SECONDS_IN_SCORING_DAY - StreamReadCap.LOOKBACK_SECONDS
         val skinAnchorScanTo = nowLocalMidnight + 18 * 3_600L
         val skinAnchorByOwner = HashMap<String, Double>()
         val skinAnchorResolvedOwners = HashSet<String>()
@@ -900,9 +900,9 @@ object IntelligenceEngine {
         val dayWindowSkewZoneRules = java.time.ZoneId.systemDefault().rules
         // Sessions without footfalls (swims, rides, rows): their strokes and pedalling are not steps.
         val stepExclusionSpans = noFootfallStepSpans(
-            repo, importedDeviceId, skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY)
+            repo, importedDeviceId, skinAnchorScanFrom, nowLocalMidnight + SECONDS_IN_SCORING_DAY)
         for (offset in 0 until maxDays) {
-            val dayStart = nowLocalMidnight - offset * SECONDS_PER_DAY
+            val dayStart = nowLocalMidnight - offset * SECONDS_IN_SCORING_DAY
             val day = AnalyticsEngine.dayString(dayStart, tzOffsetSeconds)
             // #1005: collect this night's ALWAYS-ON per-day diag lines so a cache HIT can replay them and the
             // strap log is byte-identical to a fresh scoring pass (the Swift twin carries them on its DayScan
@@ -910,7 +910,7 @@ object IntelligenceEngine {
             // <200-HR SKIPPED line below stays a plain diag (that day is never cached).
             val dayDiagLines = ArrayList<String>()
             fun dayDiag(line: String) { dayDiagLines.add(line); diag(line) }
-            // #2517: the day window is a fixed SECONDS_PER_DAY and a transition day is not, so the hour it
+            // #2517: the day window is a fixed SECONDS_IN_SCORING_DAY and a transition day is not, so the hour it
             // misplaces is RECORDED here rather than corrected. Two offset lookups per scored day and a
             // null on every ordinary one; see `dayWindowSkewLine` for why this is always-on and for
             // what it deliberately does not claim. Routed through `dayDiag` so a cache HIT replays it and
@@ -920,7 +920,7 @@ object IntelligenceEngine {
                 offsetAtStart = dayWindowSkewZoneRules
                     .getOffset(java.time.Instant.ofEpochSecond(dayStart)).totalSeconds.toLong(),
                 offsetAtFixedEnd = dayWindowSkewZoneRules
-                    .getOffset(java.time.Instant.ofEpochSecond(dayStart + SECONDS_PER_DAY))
+                    .getOffset(java.time.Instant.ofEpochSecond(dayStart + SECONDS_IN_SCORING_DAY))
                     .totalSeconds.toLong(),
             )?.let { dayDiag(it) }
             // Read a generous window around the night that ends on `day`; the stager finds the span.
@@ -1066,7 +1066,7 @@ object IntelligenceEngine {
             // `dayStart` is already a LOCAL midnight; midnightLocal is idempotent on it (the DAO range
             // is inclusive, so end at +86400-1s; analyzeDay also filters to the day). (#277)
             val dayMidnight = midnightLocal(dayStart, tzOffsetSeconds)
-            val dayEnd = dayMidnight + SECONDS_PER_DAY - 1
+            val dayEnd = dayMidnight + SECONDS_IN_SCORING_DAY - 1
             // Same [owner] as the night window above (I2): the additive day totals must come from the one
             // device that owns the day, never a mix.
             // #997: for a PAST day the [from, to] night read above already spans this calendar day (to =
@@ -1475,7 +1475,7 @@ object IntelligenceEngine {
         // #1005: prune the reuse cache to the current window (the oldest day ages out at midnight) and log a
         // one-line reuse count on the same diag channel as the per-day lines.
         val dayCacheWindow = (0 until maxDays)
-            .map { AnalyticsEngine.dayString(nowLocalMidnight - it * SECONDS_PER_DAY, tzOffsetSeconds) }.toHashSet()
+            .map { AnalyticsEngine.dayString(nowLocalMidnight - it * SECONDS_IN_SCORING_DAY, tzOffsetSeconds) }.toHashSet()
         dayScanCache.keys.retainAll(dayCacheWindow)
         skippedSleepDays.emit(MIN_HR_SAMPLES, diag)
         // #1538: the denominator is the number of CACHEABLE days this pass (reused + freshly cached), not
@@ -1515,7 +1515,7 @@ object IntelligenceEngine {
         // (a full-history repair pass scores more days; the window trims it to the same 21), and a BLE-only
         // user folds the same nights as before. Mirrors Swift.
         val oldestDay = AnalyticsEngine.dayString(
-            nowLocalMidnight - (maxDays - 1) * SECONDS_PER_DAY, tzOffsetSeconds,
+            nowLocalMidnight - (maxDays - 1) * SECONDS_IN_SCORING_DAY, tzOffsetSeconds,
         )
         val newestDay = AnalyticsEngine.dayString(nowLocalMidnight, tzOffsetSeconds)
         val importedNights = { value: (DailyMetric) -> Double? -> hist.map { it.day to value(it) } }
@@ -1592,7 +1592,7 @@ object IntelligenceEngine {
         // the cross-source duplicate (#107): the strap source carries imported WHOOP rows AND manual /
         // re-labelled rows (both under [importedDeviceId]); apple-health / health-connect carry Health
         // imports , a detected bout overlapping ANY of them is skipped below.
-        val windowStart = nowSeconds - maxDays.toLong() * SECONDS_PER_DAY - StreamReadCap.LOOKBACK_SECONDS
+        val windowStart = nowSeconds - maxDays.toLong() * SECONDS_IN_SCORING_DAY - StreamReadCap.LOOKBACK_SECONDS
         val realWorkouts = workoutsFromEverySource(repo, importedDeviceId, windowStart, nowSeconds)
 
         // ── Pass 2: re-score every offloaded night against the now-seeded baseline. Only the
@@ -2075,7 +2075,7 @@ object IntelligenceEngine {
         // workout's Effort incomparable to its own day's. The most recent scored day that has one is the
         // best available estimate; null (cold start) keeps the old default.
         // FIRST, not last: `out` is NEWEST-FIRST, because the scoring loop counts backwards from today
-        // (`for (offset in 0 until maxDays)` with `dayStart = nowLocalMidnight - offset * SECONDS_PER_DAY`),
+        // (`for (offset in 0 until maxDays)` with `dayStart = nowLocalMidnight - offset * SECONDS_IN_SCORING_DAY`),
         // so out[0] is today and the tail is the oldest day in the window. Taking the last match would have
         // scored today's workout against a resting HR up to `maxDays` old.
         val measuredResting = out.firstOrNull { it.rhr != null }?.rhr?.toDouble()
@@ -2118,7 +2118,7 @@ object IntelligenceEngine {
 
     /** The spans that can touch the day starting at [dayStart]: its scoring window reaches a day either side. */
     private fun noFootfallSpansNear(spans: List<Pair<Long, Long>>, dayStart: Long): List<Pair<Long, Long>> =
-        spans.filter { it.first < dayStart + 2 * SECONDS_PER_DAY && dayStart - SECONDS_PER_DAY < it.second }
+        spans.filter { it.first < dayStart + 2 * SECONDS_IN_SCORING_DAY && dayStart - SECONDS_IN_SCORING_DAY < it.second }
 
     /** Day-cache key suffix: empty when nothing is excluded, so days without such sessions keep their keys. */
     private fun noFootfallCacheKeySuffix(spans: List<Pair<Long, Long>>): String =
@@ -2205,7 +2205,7 @@ object IntelligenceEngine {
         // apple-health daily `steps` reference, the [localMidnight,+24h) motion volume).
         val stepsCalDays = 60
         val calOldest = AnalyticsEngine.dayString(
-            nowLocalMidnight - (stepsCalDays - 1) * SECONDS_PER_DAY, tzOffsetSeconds)
+            nowLocalMidnight - (stepsCalDays - 1) * SECONDS_IN_SCORING_DAY, tzOffsetSeconds)
         // Phone reference steps per day, from the apple-health daily rows (steps > 0 only). On Android the
         // Apple-Health importer banks `steps` in AppleDaily (DailyMetric holds only sleep/HR/HRV , see
         // AppleHealthImporter), so read appleDaily here, not dailyMetrics, or the reference is always empty
@@ -2233,8 +2233,8 @@ object IntelligenceEngine {
         var motionFolded = 0
         val motionWindow = HashSet<String>()
         for (off in 0 until stepsCalDays) {
-            val dayMid = midnightLocal(nowLocalMidnight - off * SECONDS_PER_DAY, tzOffsetSeconds)
-            val dayEnd = dayMid + SECONDS_PER_DAY - 1
+            val dayMid = midnightLocal(nowLocalMidnight - off * SECONDS_IN_SCORING_DAY, tzOffsetSeconds)
+            val dayEnd = dayMid + SECONDS_IN_SCORING_DAY - 1
             val dayKey = AnalyticsEngine.dayString(dayMid, tzOffsetSeconds)
             motionWindow.add(dayKey)
             val owner = resolveDayOwner(repo, ownerSource, candidatePriorities, dayKey, dayMid, dayEnd, importedDeviceId)
@@ -2796,7 +2796,7 @@ object IntelligenceEngine {
         val tzOffsetSeconds = java.util.TimeZone.getDefault().getOffset(nowSeconds * 1_000L) / 1_000L
         val nowLocalMidnight = midnightLocal(nowSeconds, tzOffsetSeconds)
         val newestDay = AnalyticsEngine.dayString(nowLocalMidnight, tzOffsetSeconds)
-        val oldestDay = AnalyticsEngine.dayString(nowLocalMidnight - (maxDays - 1) * SECONDS_PER_DAY, tzOffsetSeconds)
+        val oldestDay = AnalyticsEngine.dayString(nowLocalMidnight - (maxDays - 1) * SECONDS_IN_SCORING_DAY, tzOffsetSeconds)
         val gate7 = repo.daysMerged(importedDeviceId)
             .filter { it.day in oldestDay..newestDay }.sortedBy { it.day }.takeLast(7)
         val rows = fitnessAgeRows(gate7, profile, computedId, saturdayKeyOnOrBefore(newestDay))
@@ -2915,7 +2915,7 @@ object IntelligenceEngine {
      * Floor a unix-seconds timestamp to 00:00:00 of its UTC calendar day. AnalyticsEngine.dayString
      * uses UTC, so UTC midnight = ts - floorMod(ts, 86400). floorMod is correct for any sign.
      */
-    internal fun midnightUtc(ts: Long): Long = ts - Math.floorMod(ts, SECONDS_PER_DAY)
+    internal fun midnightUtc(ts: Long): Long = ts - Math.floorMod(ts, SECONDS_IN_SCORING_DAY)
 
     /**
      * Floor a unix-seconds timestamp to 00:00:00 of its LOCAL calendar day (#277). [offsetSec] is
@@ -2925,7 +2925,7 @@ object IntelligenceEngine {
      * Swift IntelligenceEngine.midnightLocal byte-for-byte.
      */
     internal fun midnightLocal(ts: Long, offsetSec: Long): Long =
-        ts - Math.floorMod(ts + offsetSec, SECONDS_PER_DAY)
+        ts - Math.floorMod(ts + offsetSec, SECONDS_IN_SCORING_DAY)
 
     /**
      * The END of the sleep-read window for the night that finishes on [dayStart]'s day. A PAST day reads
@@ -2937,7 +2937,7 @@ object IntelligenceEngine {
      * `IntelligenceEngine.sleepReadWindowEnd`.
      */
     internal fun sleepReadWindowEnd(dayStart: Long, nowLocalMidnight: Long, now: Long): Long {
-        val nextMidnight = dayStart + SECONDS_PER_DAY
+        val nextMidnight = dayStart + SECONDS_IN_SCORING_DAY
         return if (dayStart < nowLocalMidnight) nextMidnight else minOf(nextMidnight, now)
     }
 

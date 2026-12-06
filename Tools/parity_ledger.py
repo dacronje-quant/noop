@@ -43,6 +43,7 @@ SWIFT_GLOBS = (
     "Packages/StrandImport/Sources/**/*.swift",
     "Packages/WhoopStore/Sources/**/*.swift",
     "Packages/WhoopProtocol/Sources/**/*.swift",
+    # Retired roots stay reserved to verify pre-removal comparison bases.
     "Packages/OuraProtocol/Sources/**/*.swift",
 )
 KOTLIN_GLOBS = (

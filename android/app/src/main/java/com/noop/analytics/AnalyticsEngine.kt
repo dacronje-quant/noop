@@ -41,6 +41,9 @@ import kotlin.math.roundToLong
  * uses Int seconds.
  */
 object AnalyticsEngine {
+    /** Fixed window width in seconds for the scoring day scan. */
+    internal const val SECONDS_IN_SCORING_DAY = 86_400L
+
 
     /**
      * Skip the redundant calendar-day re-read in [IntelligenceEngine.analyzeRecent]'s per-day scan

@@ -121,7 +121,7 @@ class RepositoryBaselineTests(unittest.TestCase):
         # Naming the product paths instead would only move the trap, since the list is whatever the
         # assertions happen to read today.
         self.assertNotIn("pull_request:\n    branches: [main]\n    paths:", core)
-        self.assertNotIn("push:\n    branches: [main]\n    paths:", core)
+        self.assertNotIn("push:\n    branches: [main, personal-main]\n    paths:", core)
         core_paths = [
             line.strip()[3:-1]
             for line in core.splitlines()
@@ -1029,6 +1029,17 @@ class GovernanceRatchetTests(unittest.TestCase):
         )
         errors = parity_ratchet.compare_metadata(self.root, base, offline=True)
         self.assertTrue(any("remove-function-pair" in error for error in errors), errors)
+
+        # Retiring the actual declarations on both sides is safe.
+        swift.unlink()
+        kotlin.unlink()
+        retired = parity_ledger.build_compact_twin_map(self.root)
+        self.write("Tools/parity_twin_map.json", retired)
+        self.write(
+            "Tools/parity_ledger_baseline.json",
+            parity_ledger.build_compact_baseline(parity_ledger.scan(self.root, retired)),
+        )
+        self.assertEqual([], parity_ratchet.compare_metadata(self.root, base, offline=True))
 
     def test_lower_debt_count_cannot_mask_replacement_identity_in_ratchet(self) -> None:
         swift = self.root / "Packages/StrandAnalytics/Sources/StrandAnalytics/Engine.swift"

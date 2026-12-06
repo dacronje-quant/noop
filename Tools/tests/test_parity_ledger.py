@@ -97,6 +97,14 @@ class ParityLedgerTests(unittest.TestCase):
         )
         subprocess.run(["git", "branch", "origin/main", "HEAD"], cwd=self.root, check=True)
 
+    def link_directory(self, link: Path, target: Path) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Directory symlinks require Windows Developer Mode or elevated privileges")
+
     def test_base_semantic_state_survives_a_symlinked_temp_root(self) -> None:
         # #2143: on macOS the temp dir is /var/folders/..., a symlink to /private/var/.... The base
         # checkout built its inventory from the unresolved root, then build_twin_map resolved the
@@ -108,7 +116,7 @@ class ParityLedgerTests(unittest.TestCase):
             real = Path(holder) / "real"
             real.mkdir()
             link = Path(holder) / "link"
-            link.symlink_to(real, target_is_directory=True)
+            self.link_directory(link, real)
             with mock.patch.object(tempfile, "tempdir", str(link)):
                 state = parity_ledger._base_semantic_state(self.root)
         self.assertIsNotNone(state)
@@ -139,7 +147,7 @@ class ParityLedgerTests(unittest.TestCase):
         compact = parity_ledger.build_compact_twin_map(self.root)
         with tempfile.TemporaryDirectory() as holder:
             link = Path(holder) / "link"
-            link.symlink_to(self.root, target_is_directory=True)
+            self.link_directory(link, self.root)
             expanded, drift = parity_ledger.expand_twin_map(link, compact)
         self.assertEqual([], drift)
         self.assertEqual(parity_ledger.build_twin_map(self.root), expanded)
@@ -232,7 +240,7 @@ class ParityLedgerTests(unittest.TestCase):
         self.assertNotIn("add-unpaired-function: new one-sided swift function", output)
         self.assertNotIn("existingOneSided/1#1", output)
 
-    def test_protocol_and_oura_source_pairs_are_in_inventory_scope(self) -> None:
+    def test_protocol_and_historical_oura_roots_are_in_inventory_scope(self) -> None:
         self.assertIn("Packages/WhoopProtocol/Sources/**/*.swift", parity_ledger.SWIFT_GLOBS)
         self.assertIn("Packages/OuraProtocol/Sources/**/*.swift", parity_ledger.SWIFT_GLOBS)
         self.assertIn("android/app/src/main/java/com/noop/protocol/**/*.kt", parity_ledger.KOTLIN_GLOBS)

@@ -389,7 +389,7 @@ final class IntelligenceEngine: ObservableObject {
     /// past the present — and is what that original comment already assumed was happening. It stops the
     /// window from asserting that nobody wakes after 6 PM.
     nonisolated static func sleepReadWindowEnd(dayStart: Int, nowLocalMidnight: Int, now: Int) -> Int {
-        let nextMidnight = dayStart + 86_400
+        let nextMidnight = dayStart + AnalyticsEngine.secondsInScoringDay
         return dayStart < nowLocalMidnight ? nextMidnight : min(nextMidnight, now)
     }
 
@@ -624,7 +624,7 @@ final class IntelligenceEngine: ObservableObject {
         let tzOffset = TimeZone.current.secondsFromGMT()
         let nowLocalMidnight = Self.midnightLocal(now, offsetSec: tzOffset)
         let newestDay = AnalyticsEngine.dayString(nowLocalMidnight, offsetSec: tzOffset)
-        let oldestDay = AnalyticsEngine.dayString(nowLocalMidnight - (maxDays - 1) * 86_400, offsetSec: tzOffset)
+        let oldestDay = AnalyticsEngine.dayString(nowLocalMidnight - (maxDays - 1) * AnalyticsEngine.secondsInScoringDay, offsetSec: tzOffset)
         let gate7 = Array((await repo.dailyMetrics(fromDay: oldestDay, toDay: newestDay))
             .sorted { $0.day < $1.day }.suffix(7))
         let rows = Self.fitnessAgeRows(
@@ -981,7 +981,7 @@ final class IntelligenceEngine: ObservableObject {
         // and the Sleep tab resolve to the identical block. (#547)
         let (habitualMidsleepSec, nightlyHours) = await Self.computeHabitualSleep(
             store: store, importedId: deviceId, computedId: deviceId + "-noop",
-            windowStart: nowLocalMidnight - maxDays * 86_400 - StreamReadCap.lookbackSeconds,
+            windowStart: nowLocalMidnight - maxDays * AnalyticsEngine.secondsInScoringDay - StreamReadCap.lookbackSeconds,
             windowEnd: now, finishedBefore: nowLocalMidnight, offsetSec: tzOffset)
         // Wave 0 (SL1/T1): personal sleep REGULARITY + population-anchored NEED, computed ONCE from the
         // trailing per-night durations and threaded to every analyzeDay below (mirrors the midsleep
@@ -1134,7 +1134,7 @@ final class IntelligenceEngine: ObservableObject {
             var skippedSleepDays: [(day: String, hrSamples: Int)] = []
             // #938: the WHOOP 4.0 ADC offset is per-device, not per-night. Learn one anchor per owner
             // from the whole scan window and reuse it for every night so cross-night deviations survive.
-            let skinAnchorScanFrom = nowLocalMidnight - (maxDays - 1) * 86_400 - StreamReadCap.lookbackSeconds
+            let skinAnchorScanFrom = nowLocalMidnight - (maxDays - 1) * AnalyticsEngine.secondsInScoringDay - StreamReadCap.lookbackSeconds
             let skinAnchorScanTo = nowLocalMidnight + 18 * 3_600
             var skinAnchorByOwner: [String: Double] = [:]
             var skinAnchorResolvedOwners = Set<String>()
@@ -1183,7 +1183,7 @@ final class IntelligenceEngine: ObservableObject {
                                             unlabelledAliasOfWhoop5: activeWhoop5RR && o == Repository.whoopSource)
             }
             // Sessions without footfalls (swims, rides, rows): their strokes and pedalling are not steps.
-            let stepExclusionHi = nowLocalMidnight + 86_400
+            let stepExclusionHi = nowLocalMidnight + AnalyticsEngine.secondsInScoringDay
             var stepExclusionRows = (try? await store.workouts(deviceId: ownerFallbackId, from: skinAnchorScanFrom, to: stepExclusionHi, limit: 2_000)) ?? []
             stepExclusionRows += (try? await store.workouts(deviceId: "apple-health", from: skinAnchorScanFrom, to: stepExclusionHi, limit: 2_000)) ?? []
             let stepExclusionSpans: [Range<Int>] = stepExclusionRows
@@ -1193,7 +1193,7 @@ final class IntelligenceEngine: ObservableObject {
             var paceMark = DispatchTime.now().uptimeNanoseconds
             for offset in 0..<maxDays {
                 if offset > 0 { await RescoreBackgroundScheduler.paceIfBackgrounded(since: &paceMark) }
-                let dayStart = nowLocalMidnight - offset * 86_400
+                let dayStart = nowLocalMidnight - offset * AnalyticsEngine.secondsInScoringDay
                 let day = AnalyticsEngine.dayString(dayStart, offsetSec: tzOffset)
                 // #2517: the day window is a fixed 86,400 seconds and a transition day is not, so the
                 // hour it misplaces is RECORDED here rather than corrected. Two offset lookups per
@@ -1204,7 +1204,7 @@ final class IntelligenceEngine: ObservableObject {
                     offsetAtStart: TimeZone.current.secondsFromGMT(
                         for: Date(timeIntervalSince1970: Double(dayStart))),
                     offsetAtFixedEnd: TimeZone.current.secondsFromGMT(
-                        for: Date(timeIntervalSince1970: Double(dayStart + 86_400))))
+                        for: Date(timeIntervalSince1970: Double(dayStart + AnalyticsEngine.secondsInScoringDay))))
                 // Read a generous window around the night that ends on `day`; the stager finds the span.
                 let from = dayStart - StreamReadCap.lookbackSeconds
                 // Sleep read-window END — see `sleepReadWindowEnd`.
@@ -1257,7 +1257,7 @@ final class IntelligenceEngine: ObservableObject {
                     if let fp = try? await store.hrFingerprint(deviceId: owner, from: from, to: to),
                        let streamFp = try? await store.dayStreamFingerprint(deviceId: owner, from: from, to: to) {
                         let dayNoFootfall = stepExclusionSpans.filter {
-                            $0.lowerBound < dayStart + 2 * 86_400 && dayStart - 86_400 < $0.upperBound
+                            $0.lowerBound < dayStart + 2 * AnalyticsEngine.secondsInScoringDay && dayStart - AnalyticsEngine.secondsInScoringDay < $0.upperBound
                         }
                         let noFootfallSuffix = dayNoFootfall.isEmpty ? "" :
                             "|noFootfall=" + dayNoFootfall.map { "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ",")
@@ -1374,7 +1374,7 @@ final class IntelligenceEngine: ObservableObject {
                 // LOCAL midnight; midnightLocal is idempotent on it (the store range is inclusive, so end
                 // at -1 s). (#277 , local-day bucketing.)
                 let dayMid = Self.midnightLocal(dayStart, offsetSec: tzOffset)
-                let dayEnd = dayMid + 86_400 - 1
+                let dayEnd = dayMid + AnalyticsEngine.secondsInScoringDay - 1
                 // Same `owner` as the night window above (I2): the additive day totals must come from the
                 // one device that owns the day, never a mix.
                 // #997 (ryanbr): for a PAST day (20 of 21 in the default scan) the night window above reads
@@ -1524,8 +1524,8 @@ final class IntelligenceEngine: ObservableObject {
                                                      gravity: grav,
                                                      steps: steps, dayHr: dayHr, daySteps: daySteps,
                                                      stepExclusions: stepExclusionSpans.filter {
-                                                         $0.lowerBound < dayStart + 2 * 86_400
-                                                             && dayStart - 86_400 < $0.upperBound
+                                                         $0.lowerBound < dayStart + 2 * AnalyticsEngine.secondsInScoringDay
+                                                             && dayStart - AnalyticsEngine.secondsInScoringDay < $0.upperBound
                                                      },
                                                      dayGravity: dayGrav,
                                                      skinTemp: skin,
@@ -1835,7 +1835,7 @@ final class IntelligenceEngine: ObservableObject {
             // #1005: prune the reuse cache to the current 21-day window (the oldest day ages out at
             // midnight) and carry a one-line reuse diagnostic on the same channel as the skipped-day lines.
             let dayCacheWindow = Set((0..<maxDays).map {
-                AnalyticsEngine.dayString(nowLocalMidnight - $0 * 86_400, offsetSec: tzOffset) })
+                AnalyticsEngine.dayString(nowLocalMidnight - $0 * AnalyticsEngine.secondsInScoringDay, offsetSec: tzOffset) })
             dayScanCacheLocal = dayScanCacheLocal.filter { dayCacheWindow.contains($0.key) }
             if let line = skippedSleepDaysLine(skippedSleepDays, minHrSamples: IntelligenceEngine.minHrSamples) {
                 skippedDayLines.append(line)
@@ -1974,7 +1974,7 @@ final class IntelligenceEngine: ObservableObject {
         // window is the scan window's own 21 days, so the own nights are exactly this pass's fresh values
         // (a full-history repair pass scores more days; the window trims it to the same 21), and a wearer
         // with no import folds the same nights as before.
-        let oldestDay = AnalyticsEngine.dayString(nowLocalMidnight - (maxDays - 1) * 86_400,
+        let oldestDay = AnalyticsEngine.dayString(nowLocalMidnight - (maxDays - 1) * AnalyticsEngine.secondsInScoringDay,
                                                   offsetSec: tzOffset)
         let newestDay = AnalyticsEngine.dayString(nowLocalMidnight, offsetSec: tzOffset)
         func importedNights(_ value: (DailyMetric) -> Double?) -> [(day: String, value: Double?)] {
@@ -2072,7 +2072,7 @@ final class IntelligenceEngine: ObservableObject {
         // re-labelled rows (both written under `deviceId`), and apple-health carries Health imports ,
         // a detected bout overlapping ANY of them is skipped below. Port of the Android dedup block.
         // (`computedId` is bound once above, before the off-actor scan loop.)
-        let windowStart = now - maxDays * 86_400 - StreamReadCap.lookbackSeconds
+        let windowStart = now - maxDays * AnalyticsEngine.secondsInScoringDay - StreamReadCap.lookbackSeconds
         var realWorkouts = (try? await store.workouts(deviceId: deviceId, from: windowStart,
                                                        to: now, limit: 100_000)) ?? []
         realWorkouts += (try? await store.workouts(deviceId: "apple-health", from: windowStart,
@@ -2659,7 +2659,7 @@ final class IntelligenceEngine: ObservableObject {
         // [localMidnight, +24h) gravity volume, the same calendar-day window the daily totals use.
         let stepsCalDays = 60
         let calOldest = AnalyticsEngine.dayString(
-            nowLocalMidnight - (stepsCalDays - 1) * 86_400, offsetSec: tzOffset)
+            nowLocalMidnight - (stepsCalDays - 1) * AnalyticsEngine.secondsInScoringDay, offsetSec: tzOffset)
         // ── FIX 2 (main-actor jank): hoist the 60-day steps-calibration STORE READS off the main actor ──
         // Same residual stall FIX 1 fixed, smaller scale: this class is `@MainActor`, so each `await store.…`
         // below resumes its continuation ON the main actor , the apple-health read + the per-day
@@ -2718,8 +2718,8 @@ final class IntelligenceEngine: ObservableObject {
             var motionFolded = 0
             var motionWindow: Set<String> = []
             for off in 0..<stepsCalDays {
-                let dayMid = Self.midnightLocal(nowLocalMidnight - off * 86_400, offsetSec: tzOffset)
-                let dayEnd = dayMid + 86_400 - 1
+                let dayMid = Self.midnightLocal(nowLocalMidnight - off * AnalyticsEngine.secondsInScoringDay, offsetSec: tzOffset)
+                let dayEnd = dayMid + AnalyticsEngine.secondsInScoringDay - 1
                 let dayKey = AnalyticsEngine.dayString(dayMid, offsetSec: tzOffset)
                 motionWindow.insert(dayKey)
                 let owner = await Self.resolveDayOwner(day: dayKey, from: dayMid, to: dayEnd, store: store,
@@ -2990,7 +2990,7 @@ final class IntelligenceEngine: ObservableObject {
         // Effort incomparable to its own day's. The most recent scored day that has one is the best
         // available estimate; nil (cold start) keeps the old default. Twin of the Kotlin derivation.
         // FIRST, not last: `out` is NEWEST-FIRST, because the scoring loop counts backwards from today
-        // (`for offset in 0..<maxDays` with `dayStart = nowLocalMidnight - offset * 86_400`), so out[0] is
+        // (`for offset in 0..<maxDays` with `dayStart = nowLocalMidnight - offset * AnalyticsEngine.secondsInScoringDay`), so out[0] is
         // today and the tail is the oldest day in the window. Taking the last match would have scored
         // today's workout against a resting HR up to `maxDays` old.
         let measuredResting = out.first(where: { $0.rhr != nil })?.rhr.map(Double.init)
@@ -3175,7 +3175,7 @@ final class IntelligenceEngine: ObservableObject {
                                        // threading exists to prevent. Twin of the Kotlin parameter.
                                        effortMethod: StrainScorer.Method = .edwards) async {
         let now = Int(Date().timeIntervalSince1970)
-        let since = now - 14 * 86_400
+        let since = now - 14 * AnalyticsEngine.secondsInScoringDay
         guard let rows = try? await store.workouts(deviceId: deviceId, from: since, to: now, limit: 200)
         else { return }
         let hrMax = Double(profile.hrMax)
@@ -3233,7 +3233,7 @@ final class IntelligenceEngine: ObservableObject {
                   let owner = ownerByDay[day.day] else { continue }
             var dayStart: Int?
             for offset in 0..<maxDays {
-                let candidate = nowLocalMidnight - offset * 86_400
+                let candidate = nowLocalMidnight - offset * AnalyticsEngine.secondsInScoringDay
                 if AnalyticsEngine.dayString(candidate, offsetSec: offsetSec) == day.day {
                     dayStart = candidate
                     break
@@ -3520,7 +3520,7 @@ final class IntelligenceEngine: ObservableObject {
 
     /// Floor a unix-seconds timestamp to 00:00:00 of its UTC calendar day. Mirrors the Android
     /// IntelligenceEngine.midnightUtc; the floorMod form is correct for any sign.
-    nonisolated static func midnightUtc(_ ts: Int) -> Int { ts - floorMod(ts, 86_400) }
+    nonisolated static func midnightUtc(_ ts: Int) -> Int { ts - floorMod(ts, AnalyticsEngine.secondsInScoringDay) }
 
     /// Floor a unix-seconds timestamp to 00:00:00 of its LOCAL calendar day (#277). `offsetSec` is
     /// seconds EAST of UTC. Shift into local time, floor to the local day, shift back:
@@ -3528,7 +3528,7 @@ final class IntelligenceEngine: ObservableObject {
     /// and negative timestamps. `offsetSec == 0` reduces exactly to `midnightUtc`. Mirrors the
     /// Android IntelligenceEngine.midnightLocal byte-for-byte.
     nonisolated static func midnightLocal(_ ts: Int, offsetSec: Int) -> Int {
-        ts - floorMod(ts + offsetSec, 86_400)
+        ts - floorMod(ts + offsetSec, AnalyticsEngine.secondsInScoringDay)
     }
 
     /// Euclidean modulo (result has the sign of the divisor) , matches Kotlin/Java Math.floorMod, so

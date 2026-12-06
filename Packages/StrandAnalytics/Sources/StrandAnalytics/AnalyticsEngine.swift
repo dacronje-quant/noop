@@ -13,6 +13,9 @@ import WhoopProtocol
 // (persistence is wired elsewhere). All derived values are APPROXIMATE.
 
 public enum AnalyticsEngine {
+    /// Fixed window width in seconds for the scoring day scan.
+    public static let secondsInScoringDay = 86_400
+
 
     /// Pair the strap's WRIST_OFF/WRIST_ON events into off-wrist `[start, end)` intervals for the sleep
     /// detector's fractional wear filter (#500; design credited to j0b-dev's #504). Each WRIST_OFF opens

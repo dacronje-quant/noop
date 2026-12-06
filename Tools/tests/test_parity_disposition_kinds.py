@@ -22,6 +22,7 @@ import parity_ratchet
 
 class DispositionKindVocabularyTests(unittest.TestCase):
     EMPTY = {
+        "functions": [], "properties": [], "constants": [],
         "unpaired_files": [], "unpaired_functions": [], "unpaired_properties": [],
         "unpaired_constants": [], "function_pairs": [], "property_pairs": [],
         "constant_pairs": [],

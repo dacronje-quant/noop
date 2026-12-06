@@ -377,9 +377,14 @@ def _required_v3_exemptions(
     ):
         for identity in set(current_sets[name]) - set(base_sets[name]):
             required.add((f"add-{singular}", identity))
-    for name in ("function_pairs", "property_pairs", "constant_pairs"):
-        for identity in set(base_sets[name]) - set(current_sets[name]):
-            required.add((f"remove-{name[:-1].replace('_', '-')}", identity))
+    # Full retirement removes both declarations. Keep guarding unpaired survivors and detached claims.
+    for kind, declarations in (("function", "functions"), ("property", "properties"), ("constant", "constants")):
+        pair_set = f"{kind}_pairs"
+        members = set(current_sets[declarations])
+        for identity in set(base_sets[pair_set]) - set(current_sets[pair_set]):
+            swift, kotlin = identity.split("\0")
+            if f"swift\0{swift}" in members or f"kotlin\0{kotlin}" in members:
+                required.add((f"remove-{kind}-pair", identity))
     for identity in current_findings - base_findings:
         required.add(("add-finding", identity))
     return required
