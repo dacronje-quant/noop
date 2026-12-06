@@ -14,8 +14,8 @@ import androidx.compose.ui.graphics.Color
 // is snapshot state, so every `Palette.X` read (in a composable OR a Canvas DrawScope) re-resolves
 // automatically when the theme flips — ZERO call-site changes across the ~1,740 references.
 //
-// Dark values mirror StrandPalette.swift's dark; light values are the approved "Warm Paper" set
-// (docs/superpowers/specs/2026-06-16-light-theme-design.md). Names/order match the Swift palette.
+// Chrome values (surfaces, text, hairlines, domain worlds) are the "Bento" set and mirror
+// NoopVisualStyle / StrandPalette on Apple in both schemes. Names/order match the Swift palette.
 
 data class PaletteTokens(
     val surfaceBase: Color,
@@ -102,9 +102,10 @@ data class PaletteTokens(
 // Titanium column byte-for-byte: blue-grey canvas, WHOOP red→yellow→green recovery, green Charge,
 // blue Effort, slate Rest, amber Stress. NO gold anywhere — accent/gold tokens point to WHOOP blue.
 val DarkTokens = PaletteTokens(
-    surfaceBase = Color(0xFF121518), surfaceRaised = Color(0xFF25292C), surfaceOverlay = Color(0xFF1C1F26),
-    surfaceInset = Color(0xFF1F2229), hairline = Color(0xFF21304A), hairlineStrong = Color(0xFF2E3C57),
-    textPrimary = Color(0xFFF4F6F8), textSecondary = Color(0xFFC8CFD8), textTertiary = Color(0xFF8A94A4),
+    // Bento dark (twin of NoopVisualStyle's dark column): near-black blue canvas, slate tiles, quiet rim.
+    surfaceBase = Color(0xFF0A0C12), surfaceRaised = Color(0xFF161924), surfaceOverlay = Color(0xFF1B1F2B),
+    surfaceInset = Color(0xFF10131B), hairline = Color(0xFF232838), hairlineStrong = Color(0xFF2C3244),
+    textPrimary = Color(0xFFF1F3F8), textSecondary = Color(0xFF9AA1B5), textTertiary = Color(0xFF757D92),
     glowAmbient = Color(0xFF3A2D0A),
     // Brand accent → mint, parity with iOS #1068 (NoopVisualStyle.mint/mintGlow). accentMuted is a dark
     // teal muted surface (green-shifted analog of the old navy 0xFF16233A). Gold stays in the recovery world.
@@ -117,22 +118,24 @@ val DarkTokens = PaletteTokens(
     statusPositive = Color(0xFF03E095), statusWarning = Color(0xFFF0A020), statusCritical = Color(0xFFE0662F),
     metricCyan = Color(0xFF3FA9C9), metricPurple = Color(0xFF4A90E2), metricAmber = Color(0xFFD98A3D), metricRose = Color(0xFFE0662F),
     chargeColor = Color(0xFF03E095), chargeDeep = Color(0xFF0B9D62), chargeBright = Color(0xFF6BF0B4), chargeGlow = Color(0xFF03E095),
-    effortColor = Color(0xFF4090E0), effortDeep = Color(0xFF2A6FB0), effortBright = Color(0xFF74B6F0), effortGlow = Color(0xFF4090E0),
-    restColor = Color(0xFF83A0B8), restDeep = Color(0xFF2F6FCB), restBright = Color(0xFF6FA8E8), restGlow = Color(0xFF4A90E2),
+    // Bento domain worlds: coral Effort, lavender Rest (twin of StrandPalette's Titanium branch).
+    effortColor = Color(0xFFFF9A6E), effortDeep = Color(0xFFE2643C), effortBright = Color(0xFFFFC1A3), effortGlow = Color(0xFFFF9A6E),
+    restColor = Color(0xFFABA6FF), restDeep = Color(0xFF6C63E0), restBright = Color(0xFFC9C6FF), restGlow = Color(0xFFABA6FF),
     stressColor = Color(0xFFF0A020), stressDeep = Color(0xFF4A90E2), stressBright = Color(0xFFE0662F), stressGlow = Color(0xFFF0A020),
     scenicCenter = Color(0xFF1C2128), scenicEdge = Color(0xFF121518), scenicStar = Color(0xFFC8CFD8),
-    cardFillTop = Color(0xFF15243C), cardFillBottom = Color(0xFF0B1424),
+    cardFillTop = Color(0xFF1B1F2B), cardFillBottom = Color(0xFF161924),
     gold = Color(0xFF60A0E0), goldLight = Color(0xFF9FC8F0), goldDeep = Color(0xFF3A78C8),
     goldDeepText = Color(0xFFFFFFFF), signalYellow = Color(0xFFFFD63D),
     titaniumTop = Color(0xFFF1F3F5), titaniumMid = Color(0xFFC9CFD4), titaniumLow = Color(0xFF969DA4), titaniumDeep = Color(0xFF6B737B),
     tipCore = Color(0xFFFFFFFF),
-    heroFill = Color(0xCC0D0E14), heroBorder = Color(0x1CFFFFFF),
+    heroFill = Color(0xE6161924), heroBorder = Color(0xFF232838),
 )
 
 val LightTokens = PaletteTokens(
-    surfaceBase = Color(0xFFEAE3D4), surfaceRaised = Color(0xFFFFFFFF), surfaceOverlay = Color(0xFFFFFFFF),
-    surfaceInset = Color(0xFFDFD8C8), hairline = Color(0xFFD8D0BD), hairlineStrong = Color(0xFFC7BCA4),
-    textPrimary = Color(0xFF1A2230), textSecondary = Color(0xFF4C5564), textTertiary = Color(0xFF7C8696),
+    // Bento light (twin of NoopVisualStyle's light column): cool grey-blue canvas under white tiles.
+    surfaceBase = Color(0xFFEEF1F6), surfaceRaised = Color(0xFFFFFFFF), surfaceOverlay = Color(0xFFFFFFFF),
+    surfaceInset = Color(0xFFE4E8EF), hairline = Color(0xFFE1E5EC), hairlineStrong = Color(0xFFCDD3DE),
+    textPrimary = Color(0xFF141826), textSecondary = Color(0xFF555D73), textTertiary = Color(0xFF737B8F),
     glowAmbient = Color(0xFFF0E4C0),
     // Light chrome accent → brand mint, parity with iOS #1068 (NoopVisualStyle.mint/mintGlow, light side).
     // accentMuted is a pale mint tint (green-shifted analog of the old pale blue 0xFFE4ECF6); note Android's
@@ -145,19 +148,20 @@ val LightTokens = PaletteTokens(
     zone1 = Color(0xFF3A80D6), zone2 = Color(0xFF2E92B4), zone3 = Color(0xFFC28E26), zone4 = Color(0xFFC2792E), zone5 = Color(0xFFC84E1E),
     statusPositive = Color(0xFFB07D17), statusWarning = Color(0xFFC2792E), statusCritical = Color(0xFFC84E1E),
     metricCyan = Color(0xFF2E92B4), metricPurple = Color(0xFF3A80D6), metricAmber = Color(0xFFC2792E), metricRose = Color(0xFFC84E1E),
-    chargeColor = Color(0xFFB88421), chargeDeep = Color(0xFF8F6212), chargeBright = Color(0xFFE0B44C), chargeGlow = Color(0xFFC8902F),
-    effortColor = Color(0xFFB26A1C), effortDeep = Color(0xFF7E460E), effortBright = Color(0xFFD89240), effortGlow = Color(0xFFB26A1C),
-    restColor = Color(0xFF3A80D6), restDeep = Color(0xFF234F9E), restBright = Color(0xFF5790DA), restGlow = Color(0xFF3A80D6),
+    // Bento: Charge is the mint tile in light mode too (was the warm-paper gold), matching Apple's light column.
+    chargeColor = Color(0xFF0F9D62), chargeDeep = Color(0xFF0B7A4A), chargeBright = Color(0xFF5FD89A), chargeGlow = Color(0xFF0F9D62),
+    effortColor = Color(0xFFD0582C), effortDeep = Color(0xFFA3401A), effortBright = Color(0xFFEE8A60), effortGlow = Color(0xFFD0582C),
+    restColor = Color(0xFF5A54D4), restDeep = Color(0xFF3A34A6), restBright = Color(0xFF8580EE), restGlow = Color(0xFF5A54D4),
     stressColor = Color(0xFFB88421), stressDeep = Color(0xFF3A80D6), stressBright = Color(0xFFC84E1E), stressGlow = Color(0xFFB88421),
     scenicCenter = Color(0xFFFBF6EA), scenicEdge = Color(0xFFEDE6D6), scenicStar = Color(0xFFD8CDB6),
-    cardFillTop = Color(0xFFFFFFFF), cardFillBottom = Color(0xFFFAF7F0),
+    cardFillTop = Color(0xFFFFFFFF), cardFillBottom = Color(0xFFFFFFFF),
     gold = Color(0xFFDBA52A), goldLight = Color(0xFFECC766), goldDeep = Color(0xFF9A6B12),
     goldDeepText = Color(0xFF3A2708), signalYellow = Color(0xFFE8A800),
     titaniumTop = Color(0xFFDDE1E6), titaniumMid = Color(0xFFBBC2C9), titaniumLow = Color(0xFF98A0A8), titaniumDeep = Color(0xFF6B737B),
     tipCore = Color(0xFF241B06),
     // Frosted WHITE hero in light mode (#1160), subtle dark edge. (Hero text uses the flip-able text*
     // tokens now, so no separate label token is needed.)
-    heroFill = Color(0xD9FFFFFF), heroBorder = Color(0x1A000000),
+    heroFill = Color(0xE6FFFFFF), heroBorder = Color(0xFFE1E5EC),
 )
 
 // MARK: - Chart style (data-viz colour mode) + the Classic throwback ramps

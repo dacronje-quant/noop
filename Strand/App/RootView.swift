@@ -276,6 +276,10 @@ struct RootView: View {
                 .searchable(text: $searchQuery, placement: .sidebar, prompt: "Search")
 
                 Divider().overlay(StrandPalette.hairline)
+                // A raw-data recording stays in view whichever screen is open; the collector lives in
+                // Test Centre on macOS, so the pill takes you there. Nothing renders when idle.
+                RecordingStatusHost { selection = .testCentre }
+                    .padding(.horizontal, 14)
                 SidebarStatus().padding(.horizontal, 14).padding(.vertical, 12)
             }
             // One continuous flat WHOOP-grey surface behind the brand header, the list rows, and the

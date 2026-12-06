@@ -40,11 +40,11 @@ public enum StrandFont {
         roundedSystem(size, weight: weight).monospacedDigit()
     }
 
-    /// Title1 28 / Bold. Scales with Dynamic Type.
-    public static let title1 = Font.system(.title, design: .rounded, weight: .bold)
+    /// Title1 28 / Heavy (Bento: page titles are chunky and tightly set). Scales with Dynamic Type.
+    public static let title1 = Font.system(.title, design: .rounded, weight: .heavy)
 
-    /// Title2 22 / Semibold. Scales with Dynamic Type.
-    public static let title2 = Font.system(.title2, design: .rounded, weight: .semibold)
+    /// Title2 22 / Bold. Scales with Dynamic Type.
+    public static let title2 = Font.system(.title2, design: .rounded, weight: .bold)
 
     /// Headline 17 / Semibold. Scales with Dynamic Type.
     public static let headline = Font.system(.headline, design: .rounded, weight: .semibold)
@@ -97,7 +97,7 @@ public enum StrandFont {
 
     /// A numeric style at an arbitrary size/weight, for live values — Helvetica
     /// Neue, tabular digits. This is the tile/value numeral.
-    public static func number(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+    public static func number(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
         roundedSystem(size, weight: weight).monospacedDigit()
     }
 

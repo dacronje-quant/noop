@@ -47,6 +47,10 @@ final class RawDataSessionStore: ObservableObject {
         }
     }
 
+    /// The one app-wide store. The shell's recording pill and the collector screen must read the SAME
+    /// session list, or the pill could say "recording" while the collector shows the session stopped.
+    static let shared = RawDataSessionStore()
+
     @Published private(set) var sessions: [Session] = []
     var active: Session? { sessions.first(where: \.active) }
 

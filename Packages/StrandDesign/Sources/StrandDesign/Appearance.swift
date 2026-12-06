@@ -283,15 +283,17 @@ public enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The day-cycle scene backdrop behind the Today screen (sunrise / day / dusk / night). Default ON —
-/// the scene is the v7 atmosphere. Some people find it distracting and want a plain dark canvas (#698),
-/// so this gates whether Today passes a `SceneScreenBackground` into its scaffold. When OFF, Today drops
-/// the scene and falls back to the opaque `surfaceBase`; the cards already sit on an opaque canvas, so
-/// they stay perfectly readable. Read in `TodayView` via `@AppStorage(SceneBackgroundPrefs.enabledKey)`
-/// and toggled from Settings → Appearance. Mirror in Kotlin via `NoopPrefs.showDayCycleBackground`.
+/// The day-cycle scene backdrop behind the Today screen (sunrise / day / dusk / night). Default OFF
+/// since the Bento redesign: the tiles sit on a plain, calm canvas, and the sky is an opt-in atmosphere
+/// (#698 asked for exactly that plain canvas). This gates whether Today passes a `SceneScreenBackground`
+/// into its scaffold. When OFF, Today falls back to the opaque `surfaceBase`. Read via
+/// `@AppStorage(SceneBackgroundPrefs.enabledKey)` with `defaultEnabled` as the default, and toggled from
+/// Settings → Appearance. Mirror in Kotlin via `NoopPrefs.showDayCycleBackground`.
 public enum SceneBackgroundPrefs {
-    /// The @AppStorage key shared by TodayView and the Settings toggle. Default value is `true`.
+    /// The @AppStorage key shared by TodayView and the Settings toggle.
     public static let enabledKey = "noop.showDayCycleBackground"
+    /// The value every `@AppStorage(enabledKey)` reader starts from, so they cannot disagree.
+    public static let defaultEnabled = false
 }
 
 /// Card-surface opacity as a PERCENT (0 = fully see-through, 100 = solid; default 100). `FrostedCardSurface`

@@ -143,6 +143,11 @@ object Palette {
     val statusWarning get() = if (isClassic) classic.statusWarning else active.statusWarning
     val statusCritical get() = if (isClassic) classic.statusCritical else active.statusCritical
 
+    /** The universal "on air" red of the sensor-recording indicator. Deliberately not a status colour:
+     *  statusCritical is orange in the default palette, and a recording dot must read as RECORDING at a
+     *  glance. Twin of Apple `StrandPalette.recording`. */
+    val recording: Color get() = if (isLight) Color(0xFFD92D3A) else Color(0xFFFF4D5A)
+
     // Per-metric accents (Classic = purple HRV, red risk).
     val metricCyan get() = if (isClassic) classic.metricCyan else active.metricCyan
     val metricPurple get() = if (isClassic) classic.metricPurple else active.metricPurple
@@ -405,7 +410,7 @@ object Metrics {
     val space18 = 18.dp
     val space24 = 24.dp
     val sourceBadgeHeight = 18.dp
-    val cardRadius = 18.dp   // Bevel continuous radius (18–22dp)
+    val cardRadius = 28.dp   // Bento tile radius — twin of Apple NoopVisualStyle.cardRadius
     val cornerXs = 2.dp
     val cornerSm = 12.dp
     val cornerBadge = 6.dp
@@ -481,8 +486,9 @@ object NoopType {
      *  display(); exposed to mirror StrandFont.displayTracking. */
     fun displayTracking(size: Float = 72f): Float = -size * 0.04f
 
-    val title1 = TextStyle(fontFamily = sans, fontWeight = FontWeight.Bold, fontSize = 28.sp)
-    val title2 = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
+    // Bento: chunky page titles (twin of StrandFont.title1 .heavy / title2 .bold).
+    val title1 = TextStyle(fontFamily = sans, fontWeight = FontWeight.ExtraBold, fontSize = 28.sp)
+    val title2 = TextStyle(fontFamily = sans, fontWeight = FontWeight.Bold, fontSize = 22.sp)
     val headline = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     val body = TextStyle(fontFamily = sans, fontWeight = FontWeight.Normal, fontSize = 15.sp)
     val subhead = TextStyle(fontFamily = sans, fontWeight = FontWeight.Normal, fontSize = 13.sp)
@@ -500,7 +506,7 @@ object NoopType {
 
     /** A numeric style at an arbitrary size — the house sans with TABULAR figures
      *  ('tnum') so live values don't reflow. Mirrors StrandFont.number. */
-    fun number(size: Float, weight: FontWeight = FontWeight.SemiBold) = TextStyle(
+    fun number(size: Float, weight: FontWeight = FontWeight.Bold) = TextStyle(
         fontFamily = sans, fontWeight = weight, fontSize = size.sp, fontFeatureSettings = "tnum",
     )
 
