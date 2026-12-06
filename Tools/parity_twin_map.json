@@ -19,7 +19,7 @@
   },
   "authority": {
     "files": {"count": 518, "sha256": "923325d5113fdc4ea328e39b9e6006e62a6eb200c46f2fec64a83325eef501a2"},
-    "functions": {"count": 4670, "sha256": "100732ed86ff5b835cd080f574d41bd803f4ad2bdf43c20271a959cd643e7232"},
+    "functions": {"count": 4674, "sha256": "245b985824672c3355bb8dfd732b5b15cb53298bbc1f48fcbe7a661f022ceef0"},
     "properties": {"count": 504, "sha256": "bb6dd66a0e8235c5f0146a8a8aac09c55d3cb7ed08e91ad2c0edf2f8b9b53972"},
     "constants": {"count": 2099, "sha256": "49e276722ebc31c316eef4210549002de4894108e46a4c170214fba77a9891fe"},
     "file_pairs": {"count": 84, "sha256": "5bd1fd2bebaa8ff63d8c4f84fa40bf853743d8519389eed6206cf6afae813a9e"},
@@ -27,7 +27,7 @@
     "property_pairs": {"count": 171, "sha256": "86a393315b56533be84aa0e7536c4c401c6f1810acef6697942c6261b1114480"},
     "constant_pairs": {"count": 748, "sha256": "70775153806ec038a3f574c0d8030aa1666a300221479ec799b2679c4003cfd3"},
     "unpaired_files": {"count": 373, "sha256": "b446038c9167ce4eba66a12e97e1f63a048d9c55616b9bb1ac3a1974ba05f59f"},
-    "unpaired_functions": {"count": 4177, "sha256": "b6db339c623627322cca56af9e70879130d6a49cc3958de826b63fcac47f695c"},
+    "unpaired_functions": {"count": 4181, "sha256": "dbd8c0bc4f78fd16f3f3eded4300b781c8c8f280b0e45ce024bf213850d1e25c"},
     "unpaired_properties": {"count": 162, "sha256": "dabff97ba9bce0aebdc8ef84b9c4f107ce574020e8b0455d8f9214082948246b"},
     "unpaired_constants": {"count": 603, "sha256": "945296f705d320d0709be498d590755bb4174971154a857216ed73fc66e57447"}
   }

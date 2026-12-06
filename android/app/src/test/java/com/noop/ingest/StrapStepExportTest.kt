@@ -14,7 +14,12 @@ class StrapStepExportTest {
 
     @Test
     fun planDayExcludesNoFootfallSessionsAndHoldsOpenSlot() {
-        val dayStart = 1_700_000_000L
+        // On the five-minute grid, as every real local midnight is (all UTC offsets are whole multiples
+        // of 5 min). Slots are epoch-aligned (`ts / 300 * 300`), so the `slot N` comments below hold only
+        // when the day starts on that grid. The previous 1_700_000_000 sat 200 s off it, which put the
+        // `+960` sample in the slot ending exactly at `nowTs`: closed, not open.
+        val dayStart = 1_700_000_100L
+        assertEquals("dayStart must sit on the slot grid", 0L, dayStart % StrapStepExport.SLOT_SECONDS)
         val samples = listOf(
             step(dayStart, 100),
             step(dayStart + 60, 120),      // +20 in slot 0

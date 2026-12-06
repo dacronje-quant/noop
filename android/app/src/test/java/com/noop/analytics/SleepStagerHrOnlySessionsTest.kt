@@ -128,7 +128,12 @@ class SleepStagerHrOnlySessionsTest {
         val to = src.indexOf("val tScore0", from)
         assertTrue("expected the scoring call to follow providedSleep", to > from)
         val expr = src.substring(from, to)
-        assertTrue("the fallback must sit inside the absent-gravity gate", expr.contains("grav.size < 2"))
+        // #2890 moved the gate from the whole 30-hour window (`grav.size < 2`) to the night this day owns:
+        // a strap whose offload stalled kept day-before-yesterday rows in the window and shut the fallback
+        // on a night that had no motion at all. The invariant is unchanged: no night gravity, or no fallback.
+        assertTrue("the gate must count the night's gravity rows, not the window's",
+            src.substring(0, from).contains("val nightGrav = SleepStager.nightMotionRows(grav, dayMidnight)"))
+        assertTrue("the fallback must sit inside the absent-gravity gate", expr.contains("if (nightGrav < 2)"))
         assertTrue("IntelligenceEngine must call the HR-only fallback",
             expr.contains("SleepStager.hrOnlySessions("))
         assertTrue("and must only run when the device supplied no hypnogram of its own",

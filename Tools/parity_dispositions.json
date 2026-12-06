@@ -647,6 +647,42 @@
       "identity_sha256": "f8b857fe782a573e6aab2b8c6cfe8a87ed21ecd166142220e0049adaa03e3838",
       "platform": "kotlin",
       "rationale": "Repository bridge for the Android collector's existing sensor-age readout. Apple's collector exposes history status without an equivalent age readout."
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/analytics/IntelligenceEngine.kt::workoutsFromEverySource/4#1",
+      "identity_sha256": "ae184378c80152cb6f8797a2c1a044d30934ed5c2f8ffe2935a83154f3f8f6b3",
+      "platform": "kotlin",
+      "rationale": "Extracted from analyzeRecentOnCpu to keep it under its JaCoCo method-size budget; Swift reads the strap, apple-health and health-connect workout sources inline in the excluded app-layer analyzeRecent.",
+      "twin_path": "Strand/Data/IntelligenceEngine.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/analytics/IntelligenceEngine.kt::noFootfallStepSpans/4#1",
+      "identity_sha256": "31a0aa046d78e5d4d307fab324cbc75679490c8f6de65952ec5c5ff2b07f7a82",
+      "platform": "kotlin",
+      "rationale": "Extracted from analyzeRecentOnCpu to keep it under its JaCoCo method-size budget; Swift builds the no-footfall step-exclusion spans inline in the excluded app-layer analyzeRecent.",
+      "twin_path": "Strand/Data/IntelligenceEngine.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/analytics/IntelligenceEngine.kt::noFootfallSpansNear/2#1",
+      "identity_sha256": "316904e90563d5bda3ad670c38af6b473996007856a281d9c257380e50aedf6b",
+      "platform": "kotlin",
+      "rationale": "Extracted from analyzeRecentOnCpu to keep it under its JaCoCo method-size budget; Swift filters the no-footfall spans to the day's scoring window inline in the excluded app-layer analyzeRecent.",
+      "twin_path": "Strand/Data/IntelligenceEngine.swift"
+    },
+    {
+      "type": "out_of_scope_twin",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/analytics/IntelligenceEngine.kt::noFootfallCacheKeySuffix/1#1",
+      "identity_sha256": "db79fbff06421f32188608f8c54d6b35385bdcd99485c44dee0140fb7849d4fe",
+      "platform": "kotlin",
+      "rationale": "Extracted from analyzeRecentOnCpu to keep it under its JaCoCo method-size budget; Swift builds the same noFootfall day-cache key suffix inline in the excluded app-layer analyzeRecent.",
+      "twin_path": "Strand/Data/IntelligenceEngine.swift"
     }
   ]
 }

@@ -907,15 +907,8 @@ object IntelligenceEngine {
         // it is cheap there.
         val dayWindowSkewZoneRules = java.time.ZoneId.systemDefault().rules
         // Sessions without footfalls (swims, rides, rows): their strokes and pedalling are not steps.
-        val stepExclusionSpans: List<Pair<Long, Long>> = (
-            repo.workouts(importedDeviceId, skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY) +
-                repo.workouts("apple-health", skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY) +
-                repo.workouts("health-connect", skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY)
-            ).asSequence()
-            .filter { it.endTs > it.startTs && WorkoutSport.isNoFootfall(it.sport) }
-            .map { it.startTs to it.endTs }
-            .sortedBy { it.first }
-            .toList()
+        val stepExclusionSpans = noFootfallStepSpans(
+            repo, importedDeviceId, skinAnchorScanFrom, nowLocalMidnight + SECONDS_PER_DAY)
         for (offset in 0 until maxDays) {
             val dayStart = nowLocalMidnight - offset * SECONDS_PER_DAY
             val day = AnalyticsEngine.dayString(dayStart, tzOffsetSeconds)
@@ -985,12 +978,7 @@ object IntelligenceEngine {
                     Whoop4SkinTemp.deviceAnchorRaw(windowSkin.map { it.raw })?.let { skinAnchorByOwner[owner] = it }
                     skinAnchorResolvedOwners.add(owner)
                 }
-                val dayNoFootfall = stepExclusionSpans.filter {
-                    it.first < dayStart + 2 * SECONDS_PER_DAY && dayStart - SECONDS_PER_DAY < it.second
-                }
-                val noFootfallKey = if (dayNoFootfall.isEmpty()) "" else {
-                    "|noFootfall=" + dayNoFootfall.joinToString(",") { "${it.first}-${it.second}" }
-                }
+                val noFootfallKey = noFootfallCacheKeySuffix(noFootfallSpansNear(stepExclusionSpans, dayStart))
                 val key = rrAwareDayCacheKey(
                     repo, owner, from, to, skinAnchorByOwner[owner],
                     unlabelledAliasOfWhoop5 = activeWhoop5RR && owner == com.noop.data.WhoopRepository.WHOOP_SOURCE,
@@ -1208,9 +1196,7 @@ object IntelligenceEngine {
                 steps = steps,
                 dayHr = dayHr,
                 daySteps = daySteps,
-                stepExclusions = stepExclusionSpans.filter {
-                    it.first < dayStart + 2 * SECONDS_PER_DAY && dayStart - SECONDS_PER_DAY < it.second
-                },
+                stepExclusions = noFootfallSpansNear(stepExclusionSpans, dayStart),
                 dayGravity = dayGrav,
                 skinTemp = skin,
                 skinTempFamily = skinFamily,   // #938
@@ -1629,9 +1615,7 @@ object IntelligenceEngine {
         // re-labelled rows (both under [importedDeviceId]); apple-health / health-connect carry Health
         // imports , a detected bout overlapping ANY of them is skipped below.
         val windowStart = nowSeconds - maxDays.toLong() * SECONDS_PER_DAY - StreamReadCap.LOOKBACK_SECONDS
-        val realWorkouts = repo.workouts(importedDeviceId, windowStart, nowSeconds) +
-            repo.workouts("apple-health", windowStart, nowSeconds) +
-            repo.workouts("health-connect", windowStart, nowSeconds)
+        val realWorkouts = workoutsFromEverySource(repo, importedDeviceId, windowStart, nowSeconds)
 
         // ── Pass 2: re-score every offloaded night against the now-seeded baseline. Only the
         // recovery composite is recomputed (cheap, baseline-dependent); every other field was
@@ -2122,6 +2106,45 @@ object IntelligenceEngine {
 
         return out to healDropped.size
     }
+
+    // The helpers below keep work out of [analyzeRecentOnCpu], which sits against its JaCoCo method-size
+    // budget (IntelligenceEngineJacocoBudgetTest). Inline, each three-source `workouts` read was three
+    // suspension points in that coroutine, each spilling every live local, and the no-footfall day filter
+    // was inlined twice. Behaviour is unchanged.
+
+    /** Workouts from the strap source (imported WHOOP, manual and re-labelled rows) and both Health
+     *  imports, in that order: the sources a real session can come from. */
+    private suspend fun workoutsFromEverySource(
+        repo: WhoopRepository,
+        importedDeviceId: String,
+        from: Long,
+        to: Long,
+    ): List<WorkoutRow> =
+        repo.workouts(importedDeviceId, from, to) +
+            repo.workouts("apple-health", from, to) +
+            repo.workouts("health-connect", from, to)
+
+    /** Sorted half-open `[startTs, endTs)` spans of no-footfall sessions (swims, rides, rows) from every
+     *  workout source, whose strokes and pedalling are not steps. */
+    private suspend fun noFootfallStepSpans(
+        repo: WhoopRepository,
+        importedDeviceId: String,
+        from: Long,
+        to: Long,
+    ): List<Pair<Long, Long>> = workoutsFromEverySource(repo, importedDeviceId, from, to)
+        .asSequence()
+        .filter { it.endTs > it.startTs && WorkoutSport.isNoFootfall(it.sport) }
+        .map { it.startTs to it.endTs }
+        .sortedBy { it.first }
+        .toList()
+
+    /** The spans that can touch the day starting at [dayStart]: its scoring window reaches a day either side. */
+    private fun noFootfallSpansNear(spans: List<Pair<Long, Long>>, dayStart: Long): List<Pair<Long, Long>> =
+        spans.filter { it.first < dayStart + 2 * SECONDS_PER_DAY && dayStart - SECONDS_PER_DAY < it.second }
+
+    /** Day-cache key suffix: empty when nothing is excluded, so days without such sessions keep their keys. */
+    private fun noFootfallCacheKeySuffix(spans: List<Pair<Long, Long>>): String =
+        if (spans.isEmpty()) "" else "|noFootfall=" + spans.joinToString(",") { "${it.first}-${it.second}" }
 
     private suspend fun persistFitnessVitalityAndSteps(
         repo: WhoopRepository,
