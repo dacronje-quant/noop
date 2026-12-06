@@ -4,12 +4,13 @@ import android.app.Application
 import android.content.Context
 import com.noop.protocol.Whoop5RawImu
 import com.noop.push.PushEndpointPolicy
-import com.sun.net.httpserver.HttpServer
 import java.io.File
-import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -89,8 +90,13 @@ class LiftTelemetryUploaderTest {
         }
         val expectedSha = LiftTelemetryUploader.sha256Hex(tmpZip)
 
+        val defaultClient = LiftTelemetryUploader.defaultClient()
+        assertFalse(defaultClient.followRedirects)
+        assertFalse(defaultClient.followSslRedirects)
+
         val responseCode = AtomicInteger(201)
-        val redirectHits = AtomicInteger(0)
+        val callCount = AtomicInteger(0)
+        val lastMethod = AtomicReference<String?>()
         val lastAuth = AtomicReference<String?>()
         val lastSession = AtomicReference<String?>()
         val lastDevice = AtomicReference<String?>()
@@ -98,73 +104,72 @@ class LiftTelemetryUploaderTest {
         val lastIdempotency = AtomicReference<String?>()
         val lastContentType = AtomicReference<String?>()
 
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/ingest") { exchange ->
-            lastAuth.set(exchange.requestHeaders.getFirst("Authorization"))
-            lastSession.set(exchange.requestHeaders.getFirst("X-Noop-Session-Id"))
-            lastDevice.set(exchange.requestHeaders.getFirst("X-Noop-Device-Id"))
-            lastSha.set(exchange.requestHeaders.getFirst("X-Noop-Sha256"))
-            lastIdempotency.set(exchange.requestHeaders.getFirst("Idempotency-Key"))
-            lastContentType.set(exchange.requestHeaders.getFirst("Content-Type"))
-            exchange.requestBody.readBytes()
-            val code = responseCode.get()
-            if (code in 300..399) {
-                exchange.responseHeaders.add("Location", "http://127.0.0.1:${server.address.port}/redirected")
+        val client = defaultClient.newBuilder()
+            .addInterceptor { chain ->
+                callCount.incrementAndGet()
+                val req = chain.request()
+                lastMethod.set(req.method)
+                lastAuth.set(req.header("Authorization"))
+                lastSession.set(req.header("X-Noop-Session-Id"))
+                lastDevice.set(req.header("X-Noop-Device-Id"))
+                lastSha.set(req.header("X-Noop-Sha256"))
+                lastIdempotency.set(req.header("Idempotency-Key"))
+                lastContentType.set(req.body?.contentType()?.toString())
+                val code = responseCode.get()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("status-$code")
+                    .apply {
+                        if (code in 300..399) header("Location", "https://other.example/redirected")
+                    }
+                    .body(ByteArray(0).toResponseBody(null))
+                    .build()
             }
-            exchange.sendResponseHeaders(code, -1)
-            exchange.close()
-        }
-        server.createContext("/redirected") { exchange ->
-            redirectHits.incrementAndGet()
-            exchange.sendResponseHeaders(200, -1)
-            exchange.close()
-        }
-        server.start()
+            .build()
 
-        try {
-            val url = "http://127.0.0.1:${server.address.port}/ingest"
-            val endpoint = (PushEndpointPolicy.validate(url) as PushEndpointPolicy.Result.Valid).endpoint
+        val endpoint = (PushEndpointPolicy.validate("https://receiver.example/ingest") as PushEndpointPolicy.Result.Valid).endpoint
 
-            // 1. Happy path 201
-            val ok = LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip)
-            assertTrue(ok is LiftTelemetryUploader.UploadOutcome.Uploaded)
-            val uploaded = ok as LiftTelemetryUploader.UploadOutcome.Uploaded
-            assertEquals(expectedSha, uploaded.sha256)
-            assertEquals(tmpZip.length(), uploaded.bytesSent)
-            assertEquals("Bearer secret-token", lastAuth.get())
-            assertEquals("s123", lastSession.get())
-            assertEquals("mg-5am", lastDevice.get())
-            assertEquals(expectedSha, lastSha.get())
-            assertEquals(expectedSha, lastIdempotency.get())
-            assertTrue(lastContentType.get().orEmpty().startsWith("application/zip"))
+        // 1. Happy path 201
+        val ok = LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip, client)
+        assertTrue(ok is LiftTelemetryUploader.UploadOutcome.Uploaded)
+        val uploaded = ok as LiftTelemetryUploader.UploadOutcome.Uploaded
+        assertEquals(expectedSha, uploaded.sha256)
+        assertEquals(tmpZip.length(), uploaded.bytesSent)
+        assertEquals("POST", lastMethod.get())
+        assertEquals("Bearer secret-token", lastAuth.get())
+        assertEquals("s123", lastSession.get())
+        assertEquals("mg-5am", lastDevice.get())
+        assertEquals(expectedSha, lastSha.get())
+        assertEquals(expectedSha, lastIdempotency.get())
+        assertTrue(lastContentType.get().orEmpty().startsWith("application/zip"))
 
-            // 2. Retryable 500 & 429
-            responseCode.set(500)
-            assertTrue(
-                LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip)
-                    is LiftTelemetryUploader.UploadOutcome.RetryableFailure,
-            )
-            responseCode.set(429)
-            assertTrue(
-                LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip)
-                    is LiftTelemetryUploader.UploadOutcome.RetryableFailure,
-            )
+        // 2. Retryable 500 & 429
+        responseCode.set(500)
+        assertTrue(
+            LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip, client)
+                is LiftTelemetryUploader.UploadOutcome.RetryableFailure,
+        )
+        responseCode.set(429)
+        assertTrue(
+            LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip, client)
+                is LiftTelemetryUploader.UploadOutcome.RetryableFailure,
+        )
 
-            // 3. Terminal 401
-            responseCode.set(401)
-            assertTrue(
-                LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip)
-                    is LiftTelemetryUploader.UploadOutcome.TerminalFailure,
-            )
+        // 3. Terminal 401
+        responseCode.set(401)
+        assertTrue(
+            LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip, client)
+                is LiftTelemetryUploader.UploadOutcome.TerminalFailure,
+        )
 
-            // 4. Redirect refused — must never follow or forward bearer token
-            responseCode.set(302)
-            val redir = LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip)
-            assertTrue(redir is LiftTelemetryUploader.UploadOutcome.TerminalFailure)
-            assertEquals("redirect_refused", (redir as LiftTelemetryUploader.UploadOutcome.TerminalFailure).code)
-            assertEquals(0, redirectHits.get())
-        } finally {
-            server.stop(0)
-        }
+        // 4. Redirect refused — single request, never followed
+        val beforeRedirectCalls = callCount.get()
+        responseCode.set(302)
+        val redir = LiftTelemetryUploader.uploadZip(endpoint, "secret-token", "s123", "mg-5am", tmpZip, client)
+        assertTrue(redir is LiftTelemetryUploader.UploadOutcome.TerminalFailure)
+        assertEquals("redirect_refused", (redir as LiftTelemetryUploader.UploadOutcome.TerminalFailure).code)
+        assertEquals(beforeRedirectCalls + 1, callCount.get())
     }
 }
