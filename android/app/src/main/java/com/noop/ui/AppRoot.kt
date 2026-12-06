@@ -255,8 +255,7 @@ internal val drawerGroups: List<DrawerGroup> = listOf(
         Destination.Rhythm,
     )),
     DrawerGroup("Data", R.string.more_group_data, listOf(
-        // The 5/MG motion recorder used to sit two screens deep inside Test Centre.
-        Destination.GroundTruthCollector, Destination.Devices,
+        Destination.Devices,
         Destination.FusedRecord, Destination.AppleHealth, Destination.DataSources,
         Destination.BackupSync, Destination.NoopLimitations,
     )),
@@ -975,7 +974,7 @@ private fun MoreScreen(onNavigate: (String) -> Unit) {
     // Trends / Sleep / metric detail). SharedPreferences isn't reactive; read once like the other tabs.
     val showDayCycleBackground = remember { NoopPrefs.showDayCycleBackground(context) }
     val skyBehindCards = remember { NoopPrefs.skyBehindCards(context) }
-    val primary = listOf(Destination.GroundTruthCollector, Destination.Workouts, Destination.Devices,
+    val primary = listOf(Destination.Workouts, Destination.Devices,
         Destination.Live, Destination.BackupSync, Destination.Settings)
     var advanced by remember { mutableStateOf(false) }
     ScreenScaffold(
@@ -1095,6 +1094,7 @@ internal val barLeadingTabs = listOf(
  */
 internal val barTrailingTabs = listOf(
     BarTab(Destination.Sleep, Icons.Filled.Bedtime, R.string.nav_sleep),
+    BarTab(Destination.GroundTruthCollector, Icons.Filled.Sensors, R.string.nav_sensors),
     // #2218: Coach was promoted to a top-level tab on iOS and this side did not follow, so it sat in
     // the More list while the comment above claimed the two bars matched. AutoAwesome is the sparkles
     // glyph iOS uses, and the same one the More row already shows, so the entry a wearer has learned
@@ -1251,6 +1251,7 @@ private data class QuickAction(@StringRes val titleRes: Int, val icon: ImageVect
 /** The quick actions on the gold centre FAB, each routing to an existing destination. Live HR leads
  *  — it moved off the bottom bar (so the FAB no longer overlaps a tab) but stays one tap away here. */
 private val quickActions: List<QuickAction> = listOf(
+    QuickAction(R.string.ground_truth_signal_recording, Destination.GroundTruthCollector.icon, Destination.GroundTruthCollector.route),
     QuickAction(R.string.action_live_hr, Destination.Live.icon, Destination.Live.route),
     QuickAction(R.string.action_start_workout, Icons.Filled.FitnessCenter, Destination.Workouts.route),
     QuickAction(R.string.action_log_journal, Icons.Filled.Edit, Destination.Insights.route),

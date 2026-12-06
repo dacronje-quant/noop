@@ -4,18 +4,37 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
-import androidx.compose.material3.Slider
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,12 +43,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -38,20 +63,28 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.noop.R
 import com.noop.ble.WhoopConnectionService
 import com.noop.protocol.Whoop5RawImu
-import com.noop.testcentre.ImuSessionFileStore
+import com.noop.push.PushEndpointPolicy
+import com.noop.telemetry.LiftTelemetryScheduler
+import com.noop.telemetry.LiftTelemetrySettings
+import com.noop.telemetry.LiftTelemetryUploader
+import com.noop.telemetry.SensorLoggerMetrics
 import com.noop.testcentre.GroundTruthCollector
 import com.noop.testcentre.GroundTruthCollector.Companion.SET_END
 import com.noop.testcentre.GroundTruthCollector.Companion.SET_START
+import com.noop.testcentre.ImuSessionFileStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Bounded 5/MG raw-data capture. */
+/** Bounded 5/MG raw-data capture and Lift Telemetry sync screen. */
 @Composable
 fun GroundTruthCollectorScreen(vm: AppViewModel) {
     val context = LocalContext.current
+    val showDayCycleBackground = remember { NoopPrefs.showDayCycleBackground(context) }
+    val skyBehindCards = remember { NoopPrefs.skyBehindCards(context) }
     val collector = remember { GroundTruthCollector.from(context) }
+    val telemetrySettings = remember { LiftTelemetrySettings.from(context) }
     val scope = rememberCoroutineScope()
     val live by vm.live.collectAsStateWithLifecycle()
     val imuStatus by vm.ble.groundTruthImuStatus.collectAsStateWithLifecycle()
@@ -59,8 +92,15 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var liveSignals by remember { mutableStateOf<ImuSessionFileStore.SignalSecond?>(null) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showTelemetryConfig by remember { mutableStateOf(false) }
+    var telemetrySnapshot by remember { mutableStateOf(telemetrySettings.snapshot()) }
+    var endpointDraft by remember { mutableStateOf(telemetrySettings.endpointText()) }
+    var tokenDraft by remember { mutableStateOf("") }
+    var endpointError by remember { mutableStateOf<String?>(null) }
     var state by remember { mutableStateOf(collector.snapshot()) }
     var exportingSessionId by remember { mutableStateOf<String?>(null) }
+    var uploadingSessionId by remember { mutableStateOf<String?>(null) }
+    var uploadStatuses by remember { mutableStateOf<Map<String, LiftTelemetrySettings.SessionUploadStatus>>(emptyMap()) }
     var sessions by remember { mutableStateOf(collector.sessions()) }
     var latestSensorTimestamps by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -80,6 +120,8 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             val strapIds = sessions.mapNotNull { it.deviceId }.toSet() + vm.ble.deviceId
             do {
                 nowMs = System.currentTimeMillis()
+                telemetrySnapshot = telemetrySettings.snapshot()
+                uploadStatuses = sessions.associate { it.id to telemetrySettings.sessionStatus(it.id) }
                 latestSensorTimestamps = strapIds.filter(String::isNotBlank).associateWith { vm.repo.latestCollectorSensorTs(it) }
                 if (active != null) {
                     val (stats, signal) = withContext(Dispatchers.IO) {
@@ -97,84 +139,329 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
 
     ScreenScaffold(
         title = stringResource(R.string.ground_truth_signal_recording),
+        subtitle = stringResource(R.string.ground_truth_signal_summary),
+        topBackground = screenBackdropSlot(showDayCycleBackground, skyBehindCards),
+        fullBleedBackground = screenBackdropFullBleed(showDayCycleBackground, skyBehindCards),
     ) {
         val activeSession = sessions.firstOrNull { it.active }
-        NoopCard {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val strapReady = live.historyReady && live.bonded && vm.ble.supportsGroundTruthCapture
+
+        // Fluid Liquid Metal Hero Card
+        NoopCard(
+            modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+            tint = if (activeSession != null) Palette.accent else null,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Metrics.space14)) {
                 if (activeSession != null) {
                     val phase = SensorRecordingPhase.resolve(activeSession.id, live.connected && live.bonded, imuStatus, nowMs)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(stringResource(phase.label), style = NoopType.headline,
-                            color = if (phase == SensorRecordingPhase.RECORDING) Palette.recording else Palette.statusWarning)
-                        Text(formatRecordingElapsed(nowMs - activeSession.startedAtMs),
-                            style = NoopType.headline, color = Palette.textPrimary)
+                    val tone = if (phase == SensorRecordingPhase.RECORDING) StrandTone.Critical else StrandTone.Warning
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatePill(
+                            title = stringResource(phase.label),
+                            tone = tone,
+                            pulsing = phase == SensorRecordingPhase.RECORDING,
+                        )
+                        Text(
+                            formatRecordingElapsed(nowMs - activeSession.startedAtMs),
+                            style = NoopType.tileValueLarge,
+                            color = Palette.textPrimary,
+                        )
                     }
+
+                    val imuSummary = remember(liveSignals) {
+                        liveSignals?.let { SensorLoggerMetrics.fromColumns(it.columns) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Metrics.space8),
+                    ) {
+                        TelemetryMiniTile(
+                            label = stringResource(R.string.sensor_tile_hr),
+                            value = live.heartRate?.toString() ?: "—",
+                            detail = live.batteryPct?.let { "${it.toInt()}%" } ?: "bpm",
+                            accent = Palette.restColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TelemetryMiniTile(
+                            label = stringResource(R.string.sensor_tile_accel),
+                            value = imuSummary?.let { "%.2fg".format(it.accelMagMeanG) } ?: "—",
+                            detail = imuSummary?.let { stringResource(R.string.sensor_tile_peak, it.accelMagPeakG) }
+                                ?: stringResource(R.string.sensor_tile_rate_100hz),
+                            accent = Palette.accent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TelemetryMiniTile(
+                            label = stringResource(R.string.sensor_tile_gyro),
+                            value = imuSummary?.let { "%.0f°".format(it.gyroMagPeakDps) } ?: "—",
+                            detail = stringResource(R.string.sensor_tile_rate_100hz),
+                            accent = Palette.effortColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
                     captureStats[activeSession.id]?.let { stats ->
-                        Text(coverageText(stats), style = NoopType.caption, color = Palette.textSecondary)
+                        Text(coverageText(stats), style = NoopType.captionNumber, color = Palette.textSecondary)
                     }
-                    SignalPreview(liveSignals)
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(Metrics.cornerSm))
+                            .background(Palette.surfaceInset)
+                            .border(Metrics.divider, Palette.hairline, RoundedCornerShape(Metrics.cornerSm))
+                            .padding(Metrics.space12),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(Metrics.space8)) {
+                            SignalPreview(liveSignals)
+                        }
+                    }
                 } else {
-                    Text(stringResource(if (live.historyReady && live.bonded && vm.ble.supportsGroundTruthCapture) R.string.ground_truth_ready_motion
-                        else R.string.ground_truth_connect_motion),
-                        style = NoopType.headline, color = Palette.textPrimary)
-                    Text(stringResource(R.string.ground_truth_signal_summary),
-                        style = NoopType.body, color = Palette.textSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatePill(
+                            title = stringResource(
+                                if (strapReady) R.string.ground_truth_ready_motion else R.string.ground_truth_connect_motion,
+                            ),
+                            tone = if (strapReady) StrandTone.Positive else StrandTone.Neutral,
+                        )
+                        live.batteryPct?.let { pct ->
+                            Text(
+                                "${pct.toInt()}%",
+                                style = NoopType.captionNumber,
+                                color = Palette.textSecondary,
+                            )
+                        }
+                    }
+                    Text(
+                        stringResource(R.string.ground_truth_signal_summary),
+                        style = NoopType.body,
+                        color = Palette.textSecondary,
+                    )
+                }
+
+                // Focused primary controls
+                if (state.active) {
+                    val setInProgress = activeSession?.setInProgress == true
+                    NoopButton(
+                        text = stringResource(if (setInProgress) R.string.ground_truth_set_end else R.string.ground_truth_set_start),
+                        fullWidth = true,
+                        enabled = activeSession != null,
+                        onClick = {
+                            if (activeSession != null) {
+                                val marker = runCatching { collector.markSetBoundary(activeSession.id) }.getOrNull()
+                                if (marker == null) {
+                                    Toast.makeText(context, R.string.ground_truth_set_marker_failed, Toast.LENGTH_SHORT).show()
+                                }
+                                state = collector.snapshot()
+                                sessions = collector.sessions()
+                            }
+                        },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Metrics.space10),
+                    ) {
+                        NoopButton(
+                            text = stringResource(R.string.ground_truth_add_marker),
+                            kind = NoopButtonKind.Secondary,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                state.sessionId?.let {
+                                    markerEditor = MarkerEditor(it, null, System.currentTimeMillis(), MARKER_MOMENT, "")
+                                }
+                            },
+                        )
+                        NoopButton(
+                            text = stringResource(R.string.ground_truth_stop),
+                            kind = NoopButtonKind.Destructive,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val stoppedId = state.sessionId
+                                state = collector.stop()
+                                vm.ble.stopGroundTruthImuCapture()
+                                if (stoppedId != null) {
+                                    LiftTelemetryScheduler.enqueueOnSessionStop(context, stoppedId)
+                                }
+                                sessions = collector.sessions()
+                                uploadStatuses = sessions.associate { it.id to telemetrySettings.sessionStatus(it.id) }
+                            },
+                        )
+                    }
+                } else {
+                    NoopButton(
+                        text = stringResource(R.string.ground_truth_start),
+                        fullWidth = true,
+                        enabled = strapReady,
+                        onClick = {
+                            // The id IMU samples and decoded rows are filed under, which can differ from the
+                            // registry's active id after the connected strap's identity is adopted (#1881).
+                            state = collector.start(vm.ble.deviceId)
+                            sessions = collector.sessions()
+                            WhoopConnectionService.start(context)
+                        },
+                    )
                 }
             }
         }
 
-        if (state.active) {
-            val setInProgress = activeSession?.setInProgress == true
-            NoopButton(
-                text = stringResource(if (setInProgress) R.string.ground_truth_set_end else R.string.ground_truth_set_start),
-                fullWidth = true,
-                enabled = activeSession != null,
-                onClick = {
-                    if (activeSession != null) {
-                        val marker = runCatching { collector.markSetBoundary(activeSession.id) }.getOrNull()
-                        if (marker == null) {
-                            Toast.makeText(context, R.string.ground_truth_set_marker_failed, Toast.LENGTH_SHORT).show()
-                        }
-                        state = collector.snapshot()
-                        sessions = collector.sessions()
+        // Minimal, collapsible Lift Telemetry Sync pill card
+        NoopCard(modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+            Column(verticalArrangement = Arrangement.spacedBy(Metrics.space12)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTelemetryConfig = !showTelemetryConfig },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = Metrics.space10),
+                        verticalArrangement = Arrangement.spacedBy(Metrics.space2),
+                    ) {
+                        Overline(stringResource(R.string.lift_telemetry_title))
+                        Text(
+                            text = if (telemetrySnapshot.ready) {
+                                telemetrySnapshot.validEndpoint?.host.orEmpty()
+                            } else {
+                                stringResource(R.string.lift_telemetry_tap_configure)
+                            },
+                            style = NoopType.subhead,
+                            color = Palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                },
-            )
-            NoopButton(
-                text = stringResource(R.string.ground_truth_add_marker),
-                kind = NoopButtonKind.Secondary,
-                fullWidth = true,
-                onClick = { state.sessionId?.let { markerEditor = MarkerEditor(it, null, System.currentTimeMillis(), MARKER_MOMENT, "") } },
-            )
-            NoopButton(text = stringResource(R.string.ground_truth_stop), kind = NoopButtonKind.Destructive,
-                fullWidth = true, onClick = {
-                    state = collector.stop(); vm.ble.stopGroundTruthImuCapture(); sessions = collector.sessions()
-                })
-        } else {
-            NoopButton(
-                text = stringResource(R.string.ground_truth_start),
-                fullWidth = true,
-                enabled = live.historyReady && live.bonded && vm.ble.supportsGroundTruthCapture,
-                onClick = {
-                    // The id IMU samples and decoded rows are filed under, which can differ from the
-                    // registry's active id after the connected strap's identity is adopted (#1881).
-                    state = collector.start(vm.ble.deviceId)
-                    sessions = collector.sessions()
-                    WhoopConnectionService.start(context)
-                },
-            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Metrics.space8),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatePill(
+                            title = stringResource(
+                                if (telemetrySnapshot.ready) R.string.lift_telemetry_pill_on else R.string.lift_telemetry_pill_off,
+                            ),
+                            tone = if (telemetrySnapshot.ready) StrandTone.Positive else StrandTone.Neutral,
+                        )
+                        Icon(
+                            imageVector = if (showTelemetryConfig) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = null,
+                            tint = Palette.textTertiary,
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showTelemetryConfig,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Metrics.space12)) {
+                        Text(
+                            stringResource(R.string.lift_telemetry_subtitle),
+                            style = NoopType.caption,
+                            color = Palette.textTertiary,
+                        )
+                        SettingsToggleRow(
+                            title = stringResource(R.string.lift_telemetry_enable),
+                            detail = stringResource(R.string.lift_telemetry_enable_detail),
+                            checked = telemetrySnapshot.enabled,
+                            onCheckedChange = { enabled ->
+                                telemetrySettings.setEnabled(enabled)
+                                telemetrySnapshot = telemetrySettings.snapshot()
+                            },
+                        )
+                        OutlinedTextField(
+                            value = endpointDraft,
+                            onValueChange = {
+                                endpointDraft = it
+                                endpointError = null
+                            },
+                            label = { Text(stringResource(R.string.lift_telemetry_endpoint_label)) },
+                            placeholder = { Text(stringResource(R.string.lift_telemetry_endpoint_placeholder)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        endpointError?.let { err ->
+                            Text(err, style = NoopType.caption, color = Palette.statusCritical)
+                        }
+                        OutlinedTextField(
+                            value = tokenDraft,
+                            onValueChange = { tokenDraft = it },
+                            label = { Text(stringResource(R.string.lift_telemetry_token_label)) },
+                            placeholder = {
+                                if (telemetrySnapshot.hasToken) {
+                                    Text(stringResource(R.string.lift_telemetry_token_saved))
+                                }
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        SettingsToggleRow(
+                            title = stringResource(R.string.lift_telemetry_auto_upload),
+                            detail = stringResource(R.string.lift_telemetry_auto_upload_detail),
+                            checked = telemetrySnapshot.autoUploadOnStop,
+                            onCheckedChange = { auto ->
+                                telemetrySettings.setAutoUploadOnStop(auto)
+                                telemetrySnapshot = telemetrySettings.snapshot()
+                            },
+                        )
+                        SettingsToggleRow(
+                            title = stringResource(R.string.lift_telemetry_wifi_only),
+                            detail = stringResource(R.string.lift_telemetry_wifi_only_detail),
+                            checked = telemetrySnapshot.wifiOnly,
+                            onCheckedChange = { wifi ->
+                                telemetrySettings.setWifiOnly(wifi)
+                                telemetrySnapshot = telemetrySettings.snapshot()
+                            },
+                        )
+                        NoopButton(
+                            text = stringResource(R.string.lift_telemetry_save),
+                            leadingIcon = Icons.Filled.CloudUpload,
+                            fullWidth = true,
+                            onClick = {
+                                when (telemetrySettings.setEndpointText(endpointDraft)) {
+                                    is PushEndpointPolicy.Result.Valid -> {
+                                        if (tokenDraft.isNotBlank()) {
+                                            telemetrySettings.setToken(tokenDraft)
+                                            tokenDraft = ""
+                                        }
+                                        endpointError = null
+                                        telemetrySnapshot = telemetrySettings.snapshot()
+                                        endpointDraft = telemetrySnapshot.endpointText
+                                        Toast.makeText(context, R.string.lift_telemetry_saved, Toast.LENGTH_SHORT).show()
+                                    }
+                                    is PushEndpointPolicy.Result.Invalid -> {
+                                        endpointError = context.getString(R.string.lift_telemetry_invalid_endpoint)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
-        Text(stringResource(R.string.ground_truth_sessions), style = NoopType.title2, color = Palette.textPrimary)
+
+        // Recorded Sessions
+        SectionHeader(
+            title = stringResource(R.string.ground_truth_sessions),
+            trailing = sessions.takeIf { it.isNotEmpty() }?.size?.toString(),
+        )
         if (sessions.isEmpty()) {
-            Text(stringResource(R.string.ground_truth_no_sessions), style = NoopType.body, color = Palette.textSecondary)
+            NoopCard {
+                Text(
+                    stringResource(R.string.ground_truth_no_sessions),
+                    style = NoopType.body,
+                    color = Palette.textSecondary,
+                )
+            }
         } else {
-            NoopButton(
-                text = stringResource(R.string.ground_truth_delete_all),
-                kind = NoopButtonKind.Destructive,
-                fullWidth = true,
-                enabled = sessions.none { it.active },
-                onClick = { confirmDeleteAll = true },
-            )
             sessions.forEach { session ->
                 SessionCard(
                     session = session,
@@ -182,9 +469,49 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                     stats = captureStats[session.id],
                     imuStore = imuStore,
                     exporting = exportingSessionId == session.id,
+                    uploading = uploadingSessionId == session.id,
+                    telemetryReady = telemetrySnapshot.validEndpoint != null,
+                    uploadStatus = uploadStatuses[session.id],
                     onComment = { comment ->
                         collector.setComment(session.id, comment)
                         sessions = sessions.map { if (it.id == session.id) it.copy(comment = comment) else it }
+                    },
+                    onUpload = {
+                        uploadingSessionId = session.id
+                        scope.launch {
+                            try {
+                                val outcome = LiftTelemetryUploader.uploadSession(
+                                    context = context,
+                                    repo = vm.repo,
+                                    sessionId = session.id,
+                                    settings = telemetrySettings,
+                                    requireEnabled = false,
+                                )
+                                uploadStatuses = uploadStatuses + (session.id to telemetrySettings.sessionStatus(session.id))
+                                when (outcome) {
+                                    is LiftTelemetryUploader.UploadOutcome.Uploaded -> {
+                                        vm.ble.finishGroundTruthImuCapture(session.id)
+                                        sessions = collector.sessions()
+                                    }
+                                    is LiftTelemetryUploader.UploadOutcome.RetryableFailure -> {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.lift_telemetry_upload_failed, outcome.code),
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                    is LiftTelemetryUploader.UploadOutcome.TerminalFailure -> {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.lift_telemetry_upload_failed, outcome.code),
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                }
+                            } finally {
+                                uploadingSessionId = null
+                            }
+                        }
                     },
                     onExport = {
                         exportingSessionId = session.id
@@ -195,31 +522,96 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                                 sessions = collector.sessions()
                             } catch (failure: Throwable) {
                                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                                Toast.makeText(context, context.getString(R.string.ground_truth_export_failed,
-                                    "${failure.javaClass.simpleName}: ${failure.message ?: "unknown error"}"), Toast.LENGTH_LONG).show()
+                                Toast.makeText(
+                                    context,
+                                    context.getString(
+                                        R.string.ground_truth_export_failed,
+                                        "${failure.javaClass.simpleName}: ${failure.message ?: "unknown error"}",
+                                    ),
+                                    Toast.LENGTH_LONG,
+                                ).show()
                             } finally {
                                 exportingSessionId = null
                             }
                         }
                     },
                     onDelete = { sessionPendingDelete = session },
-                    onAddMarker = { markerEditor = MarkerEditor(session.id, null, session.endedAtMs ?: System.currentTimeMillis(), MARKER_MOMENT, "") },
-                    onEditMarker = { marker -> markerEditor = MarkerEditor(session.id, marker.id, marker.atMs, marker.type, marker.text) },
+                    onAddMarker = {
+                        markerEditor = MarkerEditor(
+                            session.id,
+                            null,
+                            session.endedAtMs ?: System.currentTimeMillis(),
+                            MARKER_MOMENT,
+                            "",
+                        )
+                    },
+                    onEditMarker = { marker ->
+                        markerEditor = MarkerEditor(session.id, marker.id, marker.atMs, marker.type, marker.text)
+                    },
                     onEditStart = {
-                        pickDateTime(context, session.startedAtMs, EARLIEST_EXPORT_MS,
-                            session.endedAtMs ?: session.capturedEndedAtMs ?: session.startedAtMs) { value ->
+                        pickDateTime(
+                            context,
+                            session.startedAtMs,
+                            EARLIEST_EXPORT_MS,
+                            session.endedAtMs ?: session.capturedEndedAtMs ?: session.startedAtMs,
+                        ) { value ->
                             collector.setSessionRange(session.id, value, requireNotNull(session.endedAtMs))
                             sessions = collector.sessions()
                         }
                     },
                     onEditEnd = {
-                        pickDateTime(context, requireNotNull(session.endedAtMs), session.startedAtMs,
-                            System.currentTimeMillis()) { value ->
+                        pickDateTime(
+                            context,
+                            requireNotNull(session.endedAtMs),
+                            session.startedAtMs,
+                            System.currentTimeMillis(),
+                        ) { value ->
                             collector.setSessionRange(session.id, session.startedAtMs, value)
                             sessions = collector.sessions()
                         }
                     },
                 )
+            }
+        }
+
+        // Subtle footer: Diagnostics, Historical Window, and Delete All
+        TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+            Text(stringResource(R.string.ground_truth_diagnostics), color = Palette.textTertiary)
+        }
+        AnimatedVisibility(
+            visible = showDiagnostics,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Metrics.space12)) {
+                NoopCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(Metrics.space8)) {
+                        Text(imuStatus.note, style = NoopType.body, color = Palette.textSecondary)
+                        if (imuStatus.diagnostics.isNotEmpty()) {
+                            Text(imuStatus.diagnostics, style = NoopType.caption, color = Palette.textTertiary)
+                        }
+                    }
+                }
+                NoopButton(
+                    text = stringResource(R.string.ground_truth_add_historical),
+                    kind = NoopButtonKind.Secondary,
+                    fullWidth = true,
+                    enabled = !state.active && vm.activeStrapId.isNotBlank(),
+                    onClick = {
+                        val end = System.currentTimeMillis()
+                        collector.createHistoricalSession(vm.ble.deviceId, end - 60 * 60 * 1_000L, end)
+                        sessions = collector.sessions()
+                    },
+                )
+                if (sessions.isNotEmpty()) {
+                    NoopButton(
+                        text = stringResource(R.string.ground_truth_delete_all),
+                        kind = NoopButtonKind.Destructive,
+                        fullWidth = true,
+                        enabled = sessions.none { it.active },
+                        onClick = { confirmDeleteAll = true },
+                    )
+                }
             }
         }
     }
@@ -237,8 +629,11 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     vm.ble.finishGroundTruthImuCapture(session.id)
+                    LiftTelemetryScheduler.cancelSession(context, session.id)
+                    telemetrySettings.clearSession(session.id)
                     collector.deleteSession(session.id)
                     sessions = collector.sessions()
+                    uploadStatuses = sessions.associate { it.id to telemetrySettings.sessionStatus(it.id) }
                     state = collector.snapshot()
                     sessionPendingDelete = null
                 }) {
@@ -260,9 +655,14 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    sessions.forEach { vm.ble.finishGroundTruthImuCapture(it.id) }
+                    sessions.forEach {
+                        vm.ble.finishGroundTruthImuCapture(it.id)
+                        LiftTelemetryScheduler.cancelSession(context, it.id)
+                        telemetrySettings.clearSession(it.id)
+                    }
                     collector.deleteAllSessions()
                     sessions = collector.sessions()
+                    uploadStatuses = emptyMap()
                     state = collector.snapshot()
                     confirmDeleteAll = false
                 }) {
@@ -270,30 +670,6 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                 }
             },
         )
-        TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
-            Text(stringResource(R.string.ground_truth_diagnostics))
-        }
-        if (showDiagnostics) {
-            NoopCard {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(imuStatus.note, style = NoopType.body, color = Palette.textSecondary)
-                    if (imuStatus.diagnostics.isNotEmpty()) {
-                        Text(imuStatus.diagnostics, style = NoopType.caption, color = Palette.textSecondary)
-                    }
-                }
-            }
-            NoopButton(
-                text = stringResource(R.string.ground_truth_add_historical),
-                kind = NoopButtonKind.Secondary,
-                fullWidth = true,
-                enabled = !state.active && vm.activeStrapId.isNotBlank(),
-                onClick = {
-                    val end = System.currentTimeMillis()
-                    collector.createHistoricalSession(vm.ble.deviceId, end - 60 * 60 * 1_000L, end)
-                    sessions = collector.sessions()
-                },
-            )
-        }
     }
 
     markerEditor?.let { editor ->
@@ -305,7 +681,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(Metrics.space10),
                 ) {
                     Text(
                         stringResource(
@@ -315,7 +691,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                         ),
                         style = NoopType.headline,
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Metrics.space8)) {
                         NoopButton("−10 s", kind = NoopButtonKind.Secondary, modifier = Modifier.weight(1f),
                             onClick = { markerEditor = editor.copy(atMs = editor.atMs - 10_000) })
                         NoopButton(stringResource(R.string.ground_truth_marker_now_button),
@@ -330,32 +706,67 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                         listOf(SET_START to R.string.ground_truth_set_start),
                         listOf(SET_END to R.string.ground_truth_set_end),
                     ).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Metrics.space8)) {
                             row.forEach { (type, label) ->
-                                NoopButton(stringResource(label),
+                                NoopButton(
+                                    stringResource(label),
                                     kind = if (editor.type.equals(type, ignoreCase = true)) NoopButtonKind.Primary else NoopButtonKind.Secondary,
-                                    modifier = Modifier.weight(1f), onClick = { markerEditor = editor.copy(type = type) })
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { markerEditor = editor.copy(type = type) },
+                                )
                             }
                         }
                     }
-                    OutlinedTextField(editor.text, { markerEditor = editor.copy(text = it.take(500)) },
-                        label = { Text(stringResource(R.string.ground_truth_marker_note)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                    OutlinedTextField(
+                        editor.text,
+                        { markerEditor = editor.copy(text = it.take(500)) },
+                        label = { Text(stringResource(R.string.ground_truth_marker_note)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                    )
                 }
             },
             dismissButton = {
                 Row {
                     if (editor.markerId != null) TextButton(onClick = {
-                        collector.deleteMarker(editor.sessionId, editor.markerId); sessions = collector.sessions(); markerEditor = null
+                        collector.deleteMarker(editor.sessionId, editor.markerId)
+                        sessions = collector.sessions()
+                        markerEditor = null
                     }) { Text(stringResource(R.string.ground_truth_delete_confirm), color = Palette.statusCritical) }
                     TextButton(onClick = { markerEditor = null }) { Text(stringResource(R.string.ground_truth_cancel)) }
                 }
             },
-            confirmButton = { TextButton(onClick = {
-                if (editor.markerId == null) collector.addMarker(editor.sessionId, editor.atMs, editor.type, editor.text)
-                else collector.updateMarker(editor.sessionId, GroundTruthCollector.Marker(editor.markerId, editor.atMs, editor.type, editor.text))
-                sessions = collector.sessions(); markerEditor = null
-            }) { Text(stringResource(R.string.ground_truth_save)) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (editor.markerId == null) collector.addMarker(editor.sessionId, editor.atMs, editor.type, editor.text)
+                    else collector.updateMarker(editor.sessionId, GroundTruthCollector.Marker(editor.markerId, editor.atMs, editor.type, editor.text))
+                    sessions = collector.sessions()
+                    markerEditor = null
+                }) { Text(stringResource(R.string.ground_truth_save)) }
+            },
         )
+    }
+}
+
+@Composable
+private fun TelemetryMiniTile(
+    label: String,
+    value: String,
+    detail: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(Metrics.cornerSm))
+            .background(Palette.surfaceInset)
+            .border(Metrics.divider, Palette.hairline, RoundedCornerShape(Metrics.cornerSm))
+            .padding(horizontal = Metrics.space10, vertical = Metrics.space10),
+        verticalArrangement = Arrangement.spacedBy(Metrics.space2),
+    ) {
+        Overline(label, color = Palette.textTertiary)
+        Text(value, style = NoopType.tileValue, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(detail, style = NoopType.captionNumber, color = Palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -366,7 +777,11 @@ private fun SessionCard(
     stats: GroundTruthCollector.CaptureStats?,
     imuStore: ImuSessionFileStore,
     exporting: Boolean,
+    uploading: Boolean,
+    telemetryReady: Boolean,
+    uploadStatus: LiftTelemetrySettings.SessionUploadStatus?,
     onComment: (String) -> Unit,
+    onUpload: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
     onAddMarker: () -> Unit,
@@ -374,84 +789,200 @@ private fun SessionCard(
     onEditStart: () -> Unit,
     onEditEnd: () -> Unit,
 ) {
+    var expanded by remember(session.id) { mutableStateOf(false) }
     var previewOpen by remember(session.id) { mutableStateOf(false) }
     val time = remember(session.startedAtMs, session.endedAtMs) { sessionTimeRange(session) }
-    NoopCard {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+
+    NoopCard(modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+        Column(verticalArrangement = Arrangement.spacedBy(Metrics.space12)) {
             val sensorCovered = session.endedAtMs?.let { end -> latestSensorTs?.times(1000)?.let { it >= end } } == true
             val captureReady = stats?.complete == true
-            Text(
-                when {
-                    session.endedAtMs == null -> stats?.let { coverageText(it) } ?: stringResource(R.string.ground_truth_waiting_imu)
-                    captureReady -> stringResource(R.string.ground_truth_ready_complete)
-                    stats != null && stats.coveredSeconds > 0 -> stringResource(R.string.ground_truth_ready_missing, stats.missingSeconds)
-                    !sensorCovered -> stringResource(R.string.ground_truth_waiting_history, diagnosticTime(requireNotNull(session.endedAtMs)))
-                    else -> stringResource(R.string.ground_truth_ready_no_imu)
-                },
-                style = NoopType.caption,
-                color = if (captureReady) Palette.statusPositive else Palette.statusCritical,
-            )
-            Text(time, style = NoopType.headline, color = Palette.textPrimary)
-            Text(stringResource(R.string.ground_truth_duration_size,
-                formatDuration((session.endedAtMs ?: System.currentTimeMillis()) - session.startedAtMs), formatBytes(stats?.bytes ?: 0)),
-                style = NoopType.caption, color = Palette.textSecondary)
-            session.lastExportedAtMs?.let { Text(stringResource(R.string.ground_truth_last_exported, diagnosticTime(it)),
-                style = NoopType.caption, color = Palette.statusPositive) }
+            val statusText = when {
+                session.endedAtMs == null -> stats?.let { coverageText(it) } ?: stringResource(R.string.ground_truth_waiting_imu)
+                captureReady -> stringResource(R.string.ground_truth_ready_complete)
+                stats != null && stats.coveredSeconds > 0 -> stringResource(R.string.ground_truth_ready_missing, stats.missingSeconds)
+                !sensorCovered -> stringResource(R.string.ground_truth_waiting_history, diagnosticTime(requireNotNull(session.endedAtMs)))
+                else -> stringResource(R.string.ground_truth_ready_no_imu)
+            }
+            val statusTone = when {
+                session.active -> StrandTone.Warning
+                captureReady -> StrandTone.Positive
+                stats != null && stats.coveredSeconds > 0 -> StrandTone.Warning
+                else -> StrandTone.Critical
+            }
+
+            // Compact clickable header
+            Column(
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalArrangement = Arrangement.spacedBy(Metrics.space6),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Metrics.space6),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatePill(title = statusText, tone = statusTone, pulsing = session.active)
+                        uploadStatus?.let { status ->
+                            when (status.state) {
+                                LiftTelemetrySettings.UploadState.UPLOADED ->
+                                    StatePill(stringResource(R.string.lift_telemetry_pill_synced), StrandTone.Positive)
+                                LiftTelemetrySettings.UploadState.QUEUED ->
+                                    StatePill(stringResource(R.string.lift_telemetry_pill_queued), StrandTone.Accent)
+                                LiftTelemetrySettings.UploadState.UPLOADING ->
+                                    StatePill(stringResource(R.string.lift_telemetry_uploading), StrandTone.Accent, pulsing = true)
+                                LiftTelemetrySettings.UploadState.FAILED ->
+                                    StatePill(stringResource(R.string.lift_telemetry_pill_failed), StrandTone.Critical)
+                                LiftTelemetrySettings.UploadState.IDLE -> Unit
+                            }
+                        }
+                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = stringResource(if (expanded) R.string.ground_truth_hide_details else R.string.ground_truth_details),
+                        tint = Palette.textTertiary,
+                    )
+                }
+
+                Text(time, style = NoopType.headline, color = Palette.textPrimary)
+
+                val durationSize = stringResource(
+                    R.string.ground_truth_duration_size,
+                    formatDuration((session.endedAtMs ?: System.currentTimeMillis()) - session.startedAtMs),
+                    formatBytes(stats?.bytes ?: 0),
+                )
+                val markerSuffix = if (session.markers.isNotEmpty()) {
+                    " · " + stringResource(R.string.sensor_session_markers_count, session.markers.size)
+                } else {
+                    ""
+                }
+                Text(durationSize + markerSuffix, style = NoopType.captionNumber, color = Palette.textSecondary)
+            }
+
+            // Primary quick-action bar for completed sessions
             if (!session.active) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Metrics.space10),
+                ) {
                     NoopButton(
-                        text = stringResource(R.string.ground_truth_edit_start),
-                        kind = NoopButtonKind.Secondary,
+                        text = if (uploading) stringResource(R.string.lift_telemetry_uploading) else stringResource(R.string.lift_telemetry_upload_short),
+                        leadingIcon = Icons.Filled.CloudUpload,
+                        kind = if (uploadStatus?.state == LiftTelemetrySettings.UploadState.UPLOADED) NoopButtonKind.Secondary else NoopButtonKind.Primary,
                         modifier = Modifier.weight(1f),
-                        onClick = onEditStart,
+                        enabled = !uploading && !exporting && telemetryReady,
+                        onClick = onUpload,
                     )
                     NoopButton(
-                        text = stringResource(R.string.ground_truth_edit_end),
+                        text = if (exporting) stringResource(R.string.ground_truth_exporting) else stringResource(R.string.ground_truth_export),
                         kind = NoopButtonKind.Secondary,
                         modifier = Modifier.weight(1f),
-                        onClick = onEditEnd,
+                        enabled = !exporting && !uploading,
+                        onClick = onExport,
                     )
                 }
             }
-            NoopButton(stringResource(R.string.ground_truth_add_marker), kind = NoopButtonKind.Secondary, fullWidth = true, onClick = onAddMarker)
-            session.markers.forEach { marker ->
-                TextButton(onClick = { onEditMarker(marker) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.ground_truth_marker_row, diagnosticTime(marker.atMs),
-                        markerTypeLabel(marker.type), marker.text.takeIf(String::isNotBlank)
-                            ?.let { stringResource(R.string.ground_truth_marker_note_suffix, it) }.orEmpty()))
+
+            // Expandable details drawer (keeps default cards super clean)
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(Metrics.space10)) {
+                    session.lastExportedAtMs?.let {
+                        Text(
+                            stringResource(R.string.ground_truth_last_exported, diagnosticTime(it)),
+                            style = NoopType.caption,
+                            color = Palette.statusPositive,
+                        )
+                    }
+                    if (uploadStatus?.state == LiftTelemetrySettings.UploadState.UPLOADED) {
+                        uploadStatus.uploadedAtMs?.let { atMs ->
+                            Text(
+                                stringResource(R.string.lift_telemetry_uploaded_at, diagnosticTime(atMs)),
+                                style = NoopType.caption,
+                                color = Palette.statusPositive,
+                            )
+                        }
+                    } else if (uploadStatus?.state == LiftTelemetrySettings.UploadState.FAILED) {
+                        Text(
+                            stringResource(R.string.lift_telemetry_upload_failed, uploadStatus.lastError ?: "unknown"),
+                            style = NoopType.caption,
+                            color = Palette.statusCritical,
+                        )
+                    }
+
+                    if (!session.active && (stats?.coveredSeconds ?: 0) > 0) {
+                        TextButton(onClick = { previewOpen = !previewOpen }) {
+                            Text(stringResource(if (previewOpen) R.string.ground_truth_hide_signals else R.string.ground_truth_show_signals))
+                        }
+                        if (previewOpen) SavedSignalPreview(imuStore, session)
+                    }
+
+                    if (!session.active) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Metrics.space10)) {
+                            NoopButton(
+                                text = stringResource(R.string.ground_truth_edit_start),
+                                kind = NoopButtonKind.Secondary,
+                                modifier = Modifier.weight(1f),
+                                onClick = onEditStart,
+                            )
+                            NoopButton(
+                                text = stringResource(R.string.ground_truth_edit_end),
+                                kind = NoopButtonKind.Secondary,
+                                modifier = Modifier.weight(1f),
+                                onClick = onEditEnd,
+                            )
+                        }
+                    }
+
+                    NoopButton(
+                        stringResource(R.string.ground_truth_add_marker),
+                        kind = NoopButtonKind.Secondary,
+                        fullWidth = true,
+                        onClick = onAddMarker,
+                    )
+                    session.markers.forEach { marker ->
+                        TextButton(onClick = { onEditMarker(marker) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                stringResource(
+                                    R.string.ground_truth_marker_row,
+                                    diagnosticTime(marker.atMs),
+                                    markerTypeLabel(marker.type),
+                                    marker.text.takeIf(String::isNotBlank)
+                                        ?.let { stringResource(R.string.ground_truth_marker_note_suffix, it) }.orEmpty(),
+                                ),
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = session.comment,
+                        onValueChange = onComment,
+                        label = { Text(stringResource(R.string.ground_truth_comment)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 4,
+                    )
+                    if (session.deviceId == null) {
+                        Text(
+                            stringResource(R.string.ground_truth_legacy_no_sensors),
+                            style = NoopType.caption,
+                            color = Palette.textSecondary,
+                        )
+                    }
+                    NoopButton(
+                        text = stringResource(R.string.ground_truth_delete_session),
+                        kind = NoopButtonKind.Destructive,
+                        fullWidth = true,
+                        enabled = !session.active && !exporting && !uploading,
+                        onClick = onDelete,
+                    )
                 }
             }
-            OutlinedTextField(
-                value = session.comment,
-                onValueChange = onComment,
-                label = { Text(stringResource(R.string.ground_truth_comment)) },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                maxLines = 4,
-            )
-            if (!session.active && (stats?.coveredSeconds ?: 0) > 0) {
-                TextButton(onClick = { previewOpen = !previewOpen }) {
-                    Text(stringResource(if (previewOpen) R.string.ground_truth_hide_signals else R.string.ground_truth_show_signals))
-                }
-                if (previewOpen) SavedSignalPreview(imuStore, session)
-            }
-            if (session.deviceId == null) {
-                Text(stringResource(R.string.ground_truth_legacy_no_sensors), style = NoopType.caption, color = Palette.textSecondary)
-            }
-            NoopButton(
-                text = if (exporting) stringResource(R.string.ground_truth_exporting) else stringResource(R.string.ground_truth_export),
-                kind = NoopButtonKind.Secondary,
-                fullWidth = true,
-                enabled = !session.active && !exporting,
-                onClick = onExport,
-            )
-            NoopButton(
-                text = stringResource(R.string.ground_truth_delete_session),
-                kind = NoopButtonKind.Destructive,
-                fullWidth = true,
-                enabled = !session.active && !exporting,
-                onClick = onDelete,
-            )
         }
     }
 }
@@ -472,21 +1003,24 @@ private fun SavedSignalPreview(store: ImuSessionFileStore, session: GroundTruthC
     }
     val second = selected ?: signal?.timestamp ?: to
     if (to > from) {
-        Slider(value = (second - from).toFloat(), onValueChange = { selected = from + it.toLong() },
-            valueRange = 0f..(to - from).toFloat())
+        Slider(
+            value = (second - from).toFloat(),
+            onValueChange = { selected = from + it.toLong() },
+            valueRange = 0f..(to - from).toFloat(),
+        )
     }
     SignalPreview(signal?.takeIf { it.timestamp == second }, second)
 }
 
 @Composable
 private fun SignalPreview(signal: ImuSessionFileStore.SignalSecond?, second: Long? = signal?.timestamp) {
-    if (second != null) Text(diagnosticTime(second * 1_000L), style = NoopType.caption, color = Palette.textSecondary)
+    if (second != null) Text(diagnosticTime(second * 1_000L), style = NoopType.captionNumber, color = Palette.textTertiary)
     if (signal == null) {
         Text(stringResource(R.string.ground_truth_no_motion_samples), style = NoopType.body, color = Palette.textSecondary)
         return
     }
     val colors = listOf(Palette.accent, Palette.effortColor, Palette.restColor)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Metrics.space12)) {
         listOf("X", "Y", "Z").forEachIndexed { index, axis ->
             Text(axis, style = NoopType.captionNumber, color = colors[index])
         }
@@ -504,7 +1038,7 @@ private fun SignalTrace(signal: ImuSessionFileStore.SignalSecond, label: Int, fi
     val limit = axes.maxOf { axis -> axis.maxOf { kotlin.math.abs(it) } }.coerceAtLeast(scale)
     val colors = listOf(Palette.accent, Palette.effortColor, Palette.restColor)
     val baseline = Palette.hairline
-    Text(stringResource(label), style = NoopType.subhead, color = Palette.textPrimary)
+    Text(stringResource(label), style = NoopType.caption, color = Palette.textSecondary)
     Canvas(Modifier.fillMaxWidth().height(64.dp)) {
         drawLine(baseline, Offset(0f, center.y), Offset(size.width, center.y))
         axes.forEachIndexed { axis, values ->
@@ -515,7 +1049,7 @@ private fun SignalTrace(signal: ImuSessionFileStore.SignalSecond, label: Int, fi
                     if (index == 0) moveTo(x, y) else lineTo(x, y)
                 }
             }
-            drawPath(trace, colors[axis], style = Stroke(width = 1.5.dp.toPx()))
+            drawPath(trace, colors[axis], style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round))
         }
     }
 }
@@ -558,15 +1092,6 @@ private fun pickDateTime(
 
 private fun diagnosticTime(epochMs: Long): String =
     java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(epochMs))
-
-private fun diagnosticAge(epochMs: Long): String {
-    val seconds = ((System.currentTimeMillis() - epochMs).coerceAtLeast(0L) / 1_000L)
-    return when {
-        seconds < 60 -> "${seconds}s"
-        seconds < 3_600 -> "${seconds / 60}m ${seconds % 60}s"
-        else -> "${seconds / 3_600}h ${(seconds % 3_600) / 60}m"
-    }
-}
 
 private data class MarkerEditor(
     val sessionId: String,
