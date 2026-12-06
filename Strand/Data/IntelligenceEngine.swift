@@ -1190,7 +1190,7 @@ final class IntelligenceEngine: ObservableObject {
             }
             // Sessions without footfalls (swims, rides, rows): their strokes and pedalling are not steps.
             let stepExclusionHi = nowLocalMidnight + 86_400
-            var stepExclusionRows = (try? await store.workouts(deviceId: deviceId, from: skinAnchorScanFrom, to: stepExclusionHi, limit: 2_000)) ?? []
+            var stepExclusionRows = (try? await store.workouts(deviceId: ownerFallbackId, from: skinAnchorScanFrom, to: stepExclusionHi, limit: 2_000)) ?? []
             stepExclusionRows += (try? await store.workouts(deviceId: "apple-health", from: skinAnchorScanFrom, to: stepExclusionHi, limit: 2_000)) ?? []
             let stepExclusionSpans: [Range<Int>] = stepExclusionRows
                 .filter { $0.endTs > $0.startTs && WorkoutCatalog.isNoFootfall($0.sport) }
