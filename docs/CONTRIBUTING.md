@@ -327,9 +327,9 @@ anonymous, offline, sideloaded project — not a gap to fill with more gates.
   and they read nothing outside their own package.) `swift-packages` (`swift test` for `Packages/**`) and
   `android` (`assembleFullDebug` + `testFullDebugUnitTest`) are **path-filtered** — they run when you
   touch what they cover, which is most substantive PRs. Between them these catch the regressions that
-  matter most (protocol/analytics math, storage, i18n) without a device or an app build. The check
-  names you see are JOB names and do not resemble the workflow names; the table in the root
-  [CONTRIBUTING.md](../CONTRIBUTING.md#what-ci-checks) maps them.
+  matter most (protocol/analytics math, storage) without a device or an app build. The check names you
+  see are JOB names and do not resemble the workflow names; the CI table in
+  [AGENTS.md](../AGENTS.md) maps them.
 - **On relevant PRs:** `app-build.yml` is active and path-filtered to the Apple app/test targets,
   `Packages/**`, `project.yml` and its own workflow file. It compiles `Strand` on `macos-15` and
   `NOOPiOS` on `macos-26` (for the iOS 26 SDK), and runs `StrandTests` on the macOS leg; the iOS leg
