@@ -51,15 +51,9 @@ KT = ROOT / "android/app/src/main/java/com/noop/ui/AppChangelog.kt"
 SW = ROOT / "Strand/System/AppChangelog.swift"
 RES = ROOT / "android/app/src/main/res"
 
-#: The locale resource dirs the i18n gate treats as the focus set. `values` is the English source.
-# Polish shipped in #1250 but was never added here, so a `title_locales.pl` entry was accepted and then
-# silently dropped: v10.1.0 supplied one and Polish users still saw the English card. Russian repeated it
-# in #1872, added as a locale in the same cycle this list was not. Keep this in step with the
-# res/values-* directories that actually exist, which `test_locale_dirs_match_the_res_directories` now
-# asserts rather than trusting anyone to remember.
-LOCALE_DIRS = {"en": "values", "de": "values-de", "es": "values-es",
-               "fr": "values-fr", "pt-PT": "values-pt-rPT", "zh": "values-zh",
-               "pl": "values-pl", "ru": "values-ru", "it": "values-it"}
+#: The locale resource dirs the card's title is written to. NOOP is English-only, so `values` is the only
+# one; `test_locale_dirs_match_the_res_directories` still asserts this matches the res/values-* dirs on disk.
+LOCALE_DIRS = {"en": "values"}
 
 
 def title_key(title: str) -> str:

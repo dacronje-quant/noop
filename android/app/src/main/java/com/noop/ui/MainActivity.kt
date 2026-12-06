@@ -59,7 +59,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 class MainActivity : ComponentActivity() {
 
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppLanguagePrefs.wrap(newBase))
+        super.attachBaseContext(AppLocale.wrap(newBase))
     }
 
     private val permissionLauncher =
