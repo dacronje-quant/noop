@@ -607,6 +607,7 @@ public final class BLEManager: NSObject, ObservableObject {
     private var strapNewestTs: Int?
     /// Fires if the strap goes silent mid-offload; re-armed on every frame during backfill.
     private var backfillTimeout: DispatchWorkItem?
+    private var whoop5HistoryRangeTimeout: DispatchWorkItem?
     /// Periodic re-trigger of the type-47 historical offload. This is the PRIMARY continuous metric
     /// source (mirrors how WHOOP syncs): the strap's 14-day biometric store is re-offloaded every
     /// `backfillIntervalSeconds` while connected+bonded, rather than once per connect. Started on
@@ -922,6 +923,25 @@ public final class BLEManager: NSObject, ObservableObject {
     /// A second tap is a no-op until the active capture's asyncAfter block fires and clears this.
     private var rawCaptureInFlight = false
     private var rawCaptureStoppedAt = Date.distantPast
+    private var rawCollectorSessionID: String?
+    private var rawNotifyCounts: [CBUUID: Int] = [:]
+    private var rawNotifyBytes = 0
+    private var rawFrames = 0
+    private var rawRejected = 0
+    private var rawFramingDropsAtStart = 0
+    private var rawImuCandidates = 0
+    private var rawImuDecoded = 0
+    private var rawImuRouted = 0
+    private var rawImuRoutedBytes = 0
+    private var rawImuUnrouted = 0
+    private var rawImuAlreadyStored = 0
+    private var rawImuFirstRealtimeGap: String?
+    private var rawImuFirstHistoryGap: String?
+    private var rawDiagnosticsAt = Date.distantPast
+    private var rawRequestSequences: [WhoopCommand: UInt8] = [:]
+    private var rawActivationResults: [WhoopCommand: UInt8] = [:]
+    private static let rawActivationCommands: Set<WhoopCommand> = [.startRawData, .toggleIMUMode]
+    private static let rawDiagnosticCommands = rawActivationCommands.union([.stopRawData, .getDataRange, .sendHistoricalData])
     private var unexpectedImuStopAt = Date.distantPast
     /// Ordered queue of frames awaiting drain through the serial Backfiller task.
     private var backfillFrameQueue: [[UInt8]] = []
@@ -1069,6 +1089,7 @@ public final class BLEManager: NSObject, ObservableObject {
     /// until the link is encrypted (issue #17).
     private var whoop5NotifyCharacteristics: [CBCharacteristic] = []
     private var reassembler = Reassembler()
+    private var whoop5Streams = Whoop5NotificationStreams<CBUUID>()
     private var seq: UInt8 = 0
     private var didBond = false
     /// #1635: one explicit Connect grants one fresh CLIENT_HELLO even when the suppression latch is set.
@@ -1518,6 +1539,7 @@ public final class BLEManager: NSObject, ObservableObject {
                                 rejectedSink: { [weak self] frames, trim, family in
                                     self?.archiveRejectedFrames(frames, trim: trim, family: family) ?? true
                                 },
+                                flushImuBeforeTrim: { ImuSessionFileStore.shared.flushDevice($0) },
                                 onChunk: { [weak self] decoded, console in
                                     if decoded { self?.state.decodedChunksThisSession += 1 }
                                     if console { self?.state.consoleChunksThisSession += 1 }
@@ -2231,19 +2253,33 @@ public final class BLEManager: NSObject, ObservableObject {
     /// Start a manually stopped 5/MG raw-data session. Returns false when another capture is active.
     @discardableResult
     public func startGroundTruthRawCapture(sessionId: String) -> Bool {
-        guard !rawCaptureInFlight else { return false }
+        if rawCaptureInFlight { return rawCollectorSessionID == sessionId }
+        guard state.rawCollectorReady, commandChannelReady else { return false }
+        resetRawCollectorCounters()
+        rawCollectorSessionID = sessionId
+        rawActivationResults.removeAll()
         rawCaptureInFlight = true
+        state.rawCollectorStatus = "IMU activation queued; awaiting strap replies"
         send(.startRawData, payload: [0x01], writeType: .withResponse)
-        send(.toggleIMUMode,
-             payload: selectedModel.deviceFamily == .whoop5 ? [0x01, 0x01] : [0x01],
-             writeType: .withResponse)
-        log("Raw-data session: started")
+        send(.toggleIMUMode, payload: [0x01, 0x01], writeType: .withResponse)
+        publishRawCollectorDiagnostics(force: true)
+        let sequence = rawRequestSequences[.startRawData]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.rawCaptureInFlight, self.rawCollectorSessionID == sessionId,
+                  self.rawRequestSequences[.startRawData] == sequence else { return }
+            if self.rawImuRouted == 0, Self.rawActivationCommands.contains(where: {
+                self.rawActivationResults[$0] == nil || self.rawActivationResults[$0] == 2
+            }) {
+                self.state.rawCollectorStatus = "IMU activation reply incomplete"
+            }
+            self.publishRawCollectorDiagnostics(force: true)
+        }
         return true
     }
 
     /// Stop and flush the current manually controlled raw-data session.
     public func stopGroundTruthRawCapture() async {
-        if rawCaptureInFlight && !UserDefaults.standard.bool(forKey: "enableRawCapture") {
+        if rawCaptureInFlight && rawCollectorSessionID != nil {
             send(.stopRawData, payload: [0x01], writeType: .withResponse)
             if selectedModel.deviceFamily == .whoop5 {
                 send(.toggleIMUMode, payload: [0x01, 0x00], writeType: .withResponse)
@@ -2251,7 +2287,108 @@ public final class BLEManager: NSObject, ObservableObject {
         }
         rawCaptureInFlight = false
         rawCaptureStoppedAt = Date()
-        log("Raw-data session: stopped + flushed")
+        state.rawCollectorStatus = "Stopped; accepting history repair"
+        publishRawCollectorDiagnostics(force: true)
+    }
+
+    private func resetRawCollectorCounters() {
+        rawNotifyCounts.removeAll()
+        rawNotifyBytes = 0
+        rawFrames = 0
+        rawRejected = 0
+        rawFramingDropsAtStart = whoop5Streams.belowMinimumLengthDrops + whoop5Streams.headerChecksumDrops
+        rawImuCandidates = 0
+        rawImuDecoded = 0
+        rawImuRouted = 0
+        rawImuRoutedBytes = 0
+        rawImuUnrouted = 0
+        rawImuAlreadyStored = 0
+        rawImuFirstRealtimeGap = nil
+        rawImuFirstHistoryGap = nil
+        rawDiagnosticsAt = .distantPast
+    }
+
+    private func publishRawCollectorDiagnostics(force: Bool = false) {
+        guard rawCollectorSessionID != nil else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince(rawDiagnosticsAt) >= 1 else { return }
+        rawDiagnosticsAt = now
+        let channels = BLEManager.whoop5NotifyChars.map { uuid in
+            let subscribed = whoop5NotifyCharacteristics.contains { $0.uuid == uuid && $0.isNotifying }
+            return "\(uuid.uuidString.dropFirst(4).prefix(4))=\(rawNotifyCounts[uuid, default: 0])\(subscribed ? "+" : "-")"
+        }.joined(separator: ", ")
+        let framingDrops = max(0, whoop5Streams.belowMinimumLengthDrops + whoop5Streams.headerChecksumDrops - rawFramingDropsAtStart)
+        let firstGap = (rawImuFirstRealtimeGap.map { "realtime: \($0)" } ?? rawImuFirstHistoryGap.map { "history: \($0)" })
+            .map { " (first \($0))" } ?? ""
+        let line = "Notify \(channels) (\(rawNotifyBytes) B, + subscribed); frames \(rawFrames), invalid \(rawRejected), "
+            + "header drops \(framingDrops); full R21 decoded \(rawImuDecoded)/\(rawImuCandidates) raw frames, "
+            + "already stored \(rawImuAlreadyStored), not stored \(rawImuUnrouted)\(firstGap), "
+            + "routed \(rawImuRouted) (\(rawImuRoutedBytes) B)"
+        state.rawCollectorDiagnostics = line
+        if force { log("Raw collector: \(line)") }
+    }
+
+    private func noteRawCommandReply(_ frame: [UInt8]) {
+        guard frame[1] == 1, frame[8] == 36, frame.count >= 20,
+              let command = WhoopCommand(rawValue: frame[10]),
+              rawRequestSequences[command] == frame[11] else { return }
+        let result = frame[12]
+        log("Raw/history command reply \(command.label) request=\(frame[11]) result=\(result)")
+        if command == .getDataRange, result == 1 { kickWhoop5History(rangeAnswered: true) }
+        guard rawCaptureInFlight, rawCollectorSessionID != nil,
+              Self.rawActivationCommands.contains(command) else { return }
+        rawActivationResults[command] = result
+        guard rawImuRouted == 0 else { return }
+        if result != 1 && result != 2 {
+            state.rawCollectorStatus = "\(command.label): strap returned result \(result)"
+        } else if Self.rawActivationCommands.allSatisfy({ rawActivationResults[$0] == 1 }) {
+            state.rawCollectorStatus = "IMU activation accepted; waiting for packets"
+        }
+    }
+
+    private func recordGroundTruthImu(_ frame: [UInt8]) {
+        let type = frame[8], layout = frame[9]
+        guard frame[1] == 1, type == 43 || (type == 47 && layout == 21) else { return }
+        let report = rawCollectorSessionID != nil
+        if report { rawImuCandidates += 1 }
+        guard layout == 21, let ts = Whoop5RawImu.baseTs(frame), ts > 0,
+              let columns = Whoop5RawImu.rawColumns(frame) else {
+            if report, rawImuCandidates - rawImuDecoded == 1 {
+                let counts = Whoop5RawImu.sampleCounts(frame).map { "\($0.accel)/\($0.gyro)" } ?? "n/a"
+                let stamp = Whoop5RawImu.baseTs(frame).map { "\($0)" } ?? "n/a"
+                log("Raw collector skipped type=\(type) layout=\(layout) "
+                    + "length=\(frame.count)/\(Whoop5RawImu.bufferLength) counts=\(counts) "
+                    + "(need \(Whoop5RawImu.sampleCount)/\(Whoop5RawImu.sampleCount)) ts=\(stamp)")
+            }
+            return
+        }
+        if report { rawImuDecoded += 1 }
+        let routed = ImuSessionFileStore.shared.append(deviceId: deviceId, ts: Int64(ts), columns: columns,
+                                                       receivedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
+        guard report else { return }
+        if routed > 0 {
+            rawImuRouted += 1
+            rawImuRoutedBytes += frame.count
+            state.rawCollectorStatus = type == 47 ? "Recovered IMU from history" : "Receiving realtime IMU"
+        } else if let gap = ImuSessionFileStore.shared.routingGap(deviceId: deviceId, ts: Int64(ts)) {
+            rawImuUnrouted += 1
+            let history = type == 47
+            if history, rawImuFirstHistoryGap == nil {
+                rawImuFirstHistoryGap = gap
+            } else if !history, rawImuFirstRealtimeGap == nil {
+                rawImuFirstRealtimeGap = gap
+            } else {
+                return
+            }
+            log("Raw collector: first \(history ? "history" : "realtime") IMU second not stored (\(gap))")
+        } else {
+            rawImuAlreadyStored += 1
+        }
+    }
+
+    private func updateRawCollectorReadiness() {
+        state.rawCollectorReady = state.bonded && connectHandshakeDone
+            && whoop5NotifyCharacteristics.contains(where: \.isNotifying)
     }
 
     /// Stop a realtime IMU producer left armed after a crash, lost stop write, or another client.
@@ -2375,7 +2512,7 @@ public final class BLEManager: NSObject, ObservableObject {
                 // only by probeDeviceConfigValues() (user-initiated, Test Centre gated).
                 || (DeviceConfigReadProbe.isReadOnlyOpcode(command.rawValue) && deviceConfigReport != nil)
                 || command == .sendHistoricalData || command == .historicalDataResult
-                || command == .setClock || command == .getClock
+                || command == .setClock || command == .getClock || command == .getDataRange
                 // Bounded Raw Data Collector only. These writes remain impossible unless the explicit
                 // user-started capture window is in flight; normal sync never enables this gate.
                 || (rawCaptureInFlight && (command == .startRawData
@@ -2463,6 +2600,10 @@ public final class BLEManager: NSObject, ObservableObject {
                 ? MaverickHaptics.notificationBuzz(loops: buzzLoops) : payload
             seq = seq &+ 1
             let frame = puffinCommandFrame(cmd: puffinCmd, seq: seq, payload: puffinPayload)
+            if Self.rawDiagnosticCommands.contains(command) {
+                rawRequestSequences[command] = seq
+                log("Raw/history command queued \(command.label) request=\(seq)")
+            }
             p.writeValue(Data(frame), for: ch, type: writeType)
             let cmdNote = isHaptics ? " cmd=0x13" : ""
             if command == .historicalDataResult {
@@ -2613,10 +2754,27 @@ public final class BLEManager: NSObject, ObservableObject {
         // [0x00] (empty → 0 frames on a clean stable link with ~2k records pending); the Mac ground-truth
         // offload (re/sync_openwhoop.py, re/diagnose_biometrics.py) uses [0x00] too. Plain offload — the
         // strap streams HISTORY_START → type-47 records → HISTORY_END (acked) … → HISTORY_COMPLETE.
-        send(.sendHistoricalData, payload: [0x00], writeType: .withResponse)
+        if selectedModel.deviceFamily == .whoop5 {
+            let timeout = DispatchWorkItem { [weak self] in self?.kickWhoop5History(rangeAnswered: false) }
+            whoop5HistoryRangeTimeout = timeout
+            send(.getDataRange, payload: [], writeType: .withResponse)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
+        } else {
+            send(.sendHistoricalData, payload: [0x00], writeType: .withResponse)
+        }
         armBackfillTimeout()
         log("Backfill: session started — historical offload requested")
         return true
+    }
+
+    private func kickWhoop5History(rangeAnswered: Bool) {
+        guard backfilling, let timeout = whoop5HistoryRangeTimeout else { return }
+        timeout.cancel()
+        whoop5HistoryRangeTimeout = nil
+        log(rangeAnswered ? "Backfill: GET_DATA_RANGE accepted; requesting history"
+                          : "Backfill: no final GET_DATA_RANGE success within 2 s; requesting history")
+        send(.sendHistoricalData, payload: [0x00], writeType: .withResponse)
+        armBackfillTimeout()
     }
 
     /// Feed a frame to the Backfiller preserving exact arrival order. Frames are appended
@@ -2741,6 +2899,8 @@ public final class BLEManager: NSObject, ObservableObject {
     }
 
     private func exitBackfilling(reason: String) {
+        whoop5HistoryRangeTimeout?.cancel()
+        whoop5HistoryRangeTimeout = nil
         guard backfilling else { return }
         backfilling = false
         state.backfilling = false
@@ -5392,6 +5552,11 @@ public final class BLEManager: NSObject, ObservableObject {
     }
 
     private func resetCharacteristics() {
+        whoop5HistoryRangeTimeout?.cancel()
+        whoop5HistoryRangeTimeout = nil
+        whoop5Streams = Whoop5NotificationStreams()
+        rawRequestSequences.removeAll()
+        state.rawCollectorReady = false
         cmdCharacteristic = nil
         cmdNotifyCharacteristic = nil
         eventNotifyCharacteristic = nil
@@ -6633,6 +6798,11 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         // A user capture remains represented by RawDataSessionStore, but its transport must be re-armed
         // on the next connection. Keeping this true would make that reconnect attempt a silent no-op.
         rawCaptureInFlight = false
+        if rawCollectorSessionID != nil {
+            state.rawCollectorStatus = "BLE link closed; reconnect to resume IMU"
+            publishRawCollectorDiagnostics(force: true)
+        }
+        rawCollectorSessionID = nil
         // The strap forgets the realtime-HR toggle across a disconnect; the post-bond branch re-arms it
         // from `wantsRealtime`. Clear only the "what we last sent" flag — `screenWantsRealtime` /
         // `keepRealtimeForData` (and thus `wantsRealtime`) are intent and must survive a reconnect so the
@@ -7285,6 +7455,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
             if !whoop5SessionStarted {
                 whoop5SessionStarted = true
                 connectHandshakeDone = true     // unblocks beginBackfill()'s guard
+                updateRawCollectorReadiness()
                 state.historyReady = true       // and the sync controls, which must not offer what it declines
                 log("WHOOP 5/MG: connect handshake done — backfill unblocked")
                 noteRebootReconnectIfNeeded()
@@ -7856,12 +8027,26 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
             // timestamps are already real-unix seconds.) Live HR/battery still also come from the
             // standard 0x2A37 / 0x2A19 profiles handled above.
             if BLEManager.whoop5NotifyChars.contains(characteristic.uuid) {
-                // Same fold as the WHOOP 4.0 path above: byte runs dropped below the family minimum.
-                let completedFrames = reassembler.feed(bytes)
-                router.noteReassemblerDrops(reassembler.belowMinimumLengthDrops)
-                router.noteReassemblerHeaderDrops(reassembler.headerChecksumDrops)
+                guard peripheral === self.peripheral else { return }
+                let reportRaw = rawCollectorSessionID != nil
+                if reportRaw {
+                    rawNotifyCounts[characteristic.uuid, default: 0] += 1
+                    rawNotifyBytes += bytes.count
+                }
+                let completedFrames = whoop5Streams.feed(bytes, on: characteristic.uuid)
+                router.noteReassemblerDrops(whoop5Streams.belowMinimumLengthDrops)
+                router.noteReassemblerHeaderDrops(whoop5Streams.headerChecksumDrops)
+                if reportRaw { rawFrames += completedFrames.count }
                 for frame in completedFrames {
                     let isOffload = backfilling && BLEManager.isOffloadFrame(frame, family: .whoop5)
+                    let verdict = verifyFrame(frame, family: .whoop5)
+                    if verdict.ok {
+                        stopUnexpectedRealtimeImu(frame, isOffload: isOffload)
+                        noteRawCommandReply(frame)
+                        recordGroundTruthImu(frame)
+                    } else if reportRaw {
+                        rawRejected += 1
+                    }
                     noteWhoop5R22Telemetry(frame, duringOffload: isOffload)   // #174 deep-data telemetry
                     // Durable EVENT-frame log for deep-data research (#103) — BEFORE the offload
                     // branch, so it sees both live events and their history replays (either path
@@ -7872,8 +8057,6 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                     // reverse-engineering — its own file the bulk-capture eviction never churns.
                     // BEFORE the offload branch so it catches the burst; no-op unless capture is on.
                     puffinDeepBufferLog.appendIfDeepBuffer(frame: frame, char: characteristic.uuid, isOffload: isOffload)
-                    stopUnexpectedRealtimeImu(frame, isOffload: isOffload)
-                    // #423: the queryable twin of that diagnostics line — persist the decoded 100 Hz 6-axis
                     if isOffload {
                         // Same policy as WHOOP4: historical offload frames are bulk sync traffic.
                         // Keep them out of the live UI parser during backfill and let Backfiller
@@ -7881,7 +8064,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                         // Same tally hand-off as the WHOOP 4.0 loop, and for the same reason (D3):
                         // the router counts rejections, so a frame that skips it would be invisible
                         // to the counter the hardware run is judged on. One verdict, no parse.
-                        router.noteOffloadFrameVerdict(verifyFrame(frame, family: .whoop5))
+                        router.noteOffloadFrameVerdict(verdict)
                         armBackfillTimeout()
                         routeBackfillFrame(frame)
                         // A real-time double-tap / wrist gesture still fires during a 5/MG offload (which
@@ -7974,6 +8157,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                     // Capture for protocol mapping (no-op unless the Settings toggle is on). PR #20.
                     puffinRecorder.capture(frame: frame, char: characteristic.uuid)
                 }
+                if reportRaw { publishRawCollectorDiagnostics() }
             }
         }
     }
@@ -7981,6 +8165,9 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
     public func peripheral(_ peripheral: CBPeripheral,
                            didUpdateNotificationStateFor characteristic: CBCharacteristic,
                            error: Error?) {
+        if peripheral === self.peripheral, BLEManager.whoop5NotifyChars.contains(characteristic.uuid) {
+            updateRawCollectorReadiness()
+        }
         if let error = error {
             log("Notify enable failed for \(characteristic.uuid): \(error.localizedDescription)")
         } else {

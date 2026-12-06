@@ -104,6 +104,7 @@ class Backfiller(
      * do not wire an archive (no archive → nothing to preserve → proceed).
      */
     private val rejectedSink: (frames: List<ByteArray>, trim: Long) -> Boolean = { _, _ -> true },
+    private val flushImuBeforeTrim: (deviceId: String) -> Unit = {},
     /**
      * The (device, wall) clock reference. type-47 records carry their OWN real unix timestamp so
      * the offset is a no-op for them; this is supplied only for the REALTIME_RAW_DATA fallback and
@@ -806,6 +807,16 @@ class Backfiller(
         if (persistStalled) {
             log("Backfill: persist stalled earlier this session — NOT acking trim=$trim so the strap can't trim past un-stored history. Reconnect once the store is healthy (a backup restore needs an app restart, #57).")
             return
+        }
+
+        if (family == DeviceFamily.WHOOP5) {
+            try {
+                flushImuBeforeTrim(deviceId)
+            } catch (failure: Exception) {
+                log("Backfill: IMU file flush failed (trim=$trim); holding history acknowledgement")
+                persistStalled = true
+                return
+            }
         }
 
         // Persist the trim cursor BEFORE acking (so a crash between persist and ack still resumes

@@ -46,7 +46,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
     var state by remember { mutableStateOf(collector.snapshot()) }
     var exportingSessionId by remember { mutableStateOf<String?>(null) }
     var sessions by remember { mutableStateOf(collector.sessions()) }
-    var latestSensorTs by remember { mutableStateOf<Long?>(null) }
+    var latestSensorTimestamps by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var captureStats by remember { mutableStateOf<Map<String, GroundTruthCollector.CaptureStats>>(emptyMap()) }
     var markerEditor by remember { mutableStateOf<MarkerEditor?>(null) }
@@ -56,7 +56,8 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
     LaunchedEffect(vm.activeStrapId) {
         while (true) {
             nowMs = System.currentTimeMillis()
-            latestSensorTs = vm.activeStrapId.takeIf(String::isNotBlank)?.let { vm.repo.latestHrSampleTs(it) }
+            val strapIds = (sessions.mapNotNull { it.deviceId } + vm.ble.deviceId).filter(String::isNotBlank).toSet()
+            latestSensorTimestamps = strapIds.associateWith { vm.repo.latestCollectorSensorTs(it) }
             captureStats = withContext(Dispatchers.IO) {
                 sessions.associate { it.id to collector.captureStats(it, nowMs) }
             }
@@ -65,8 +66,8 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
     }
 
     // Re-arm after a BLE reconnect or Android process restart while the manual session is still active.
-    LaunchedEffect(state.active, state.sessionId, live.connected) {
-        if (state.active && live.connected) state.sessionId?.let(vm.ble::startGroundTruthImuCapture)
+    LaunchedEffect(state.active, state.sessionId, live.historyReady, live.bonded) {
+        if (state.active && live.historyReady && live.bonded) state.sessionId?.let(vm.ble::startGroundTruthImuCapture)
     }
 
     ScreenScaffold(
@@ -98,6 +99,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                 Text(
                     when {
                         live.backfilling -> stringResource(R.string.ground_truth_history_running, live.syncChunksThisSession)
+                        live.lastSyncError != null -> live.lastSyncError.orEmpty()
                         live.lastSyncAt != null -> stringResource(R.string.ground_truth_history_completed, diagnosticTime(live.lastSyncAt!! * 1000))
                         else -> stringResource(R.string.ground_truth_history_none)
                     },
@@ -105,7 +107,9 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                     color = Palette.textSecondary,
                 )
                 Text(
-                    latestSensorTs?.let { stringResource(R.string.ground_truth_sensors_behind, diagnosticAge(it * 1000)) }
+                    latestSensorTimestamps[vm.ble.deviceId]?.let {
+                        stringResource(R.string.ground_truth_sensors_behind, diagnosticAge(it * 1000))
+                    }
                         ?: stringResource(R.string.ground_truth_sensors_none),
                     style = NoopType.caption,
                     color = Palette.textSecondary,
@@ -116,6 +120,9 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                     style = NoopType.body,
                     color = if (imuStatus.packets > 0) Palette.statusPositive else Palette.textSecondary,
                 )
+                if (imuStatus.diagnostics.isNotEmpty()) {
+                    Text(imuStatus.diagnostics, style = NoopType.caption, color = Palette.textSecondary)
+                }
             }
         }
 
@@ -152,7 +159,9 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
                 fullWidth = true,
                 enabled = vm.activeStrapId.isNotBlank(),
                 onClick = {
-                    state = collector.start(vm.activeStrapId)
+                    // The id IMU samples and decoded rows are filed under, which can differ from the
+                    // registry's active id after the connected strap's identity is adopted (#1881).
+                    state = collector.start(vm.ble.deviceId)
                     sessions = collector.sessions()
                 },
             )
@@ -164,7 +173,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             enabled = !state.active && vm.activeStrapId.isNotBlank(),
             onClick = {
                 val end = System.currentTimeMillis()
-                collector.createHistoricalSession(vm.activeStrapId, end - 60 * 60 * 1_000L, end)
+                collector.createHistoricalSession(vm.ble.deviceId, end - 60 * 60 * 1_000L, end)
                 sessions = collector.sessions()
             },
         )
@@ -182,7 +191,7 @@ fun GroundTruthCollectorScreen(vm: AppViewModel) {
             sessions.forEach { session ->
                 SessionCard(
                     session = session,
-                    latestSensorTs = latestSensorTs,
+                    latestSensorTs = session.deviceId?.let { latestSensorTimestamps[it] },
                     stats = captureStats[session.id],
                     exporting = exportingSessionId == session.id,
                     onComment = { comment ->

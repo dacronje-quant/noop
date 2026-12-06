@@ -33,6 +33,9 @@ public final class LiveState: ObservableObject {
     /// then refused deeper down in silence. Gating on this makes them unavailable exactly when the sync
     /// would have been declined anyway — never when it would have run. Kotlin twin: `LiveState.historyReady`.
     @Published public var historyReady: Bool = false
+    @Published var rawCollectorReady = false
+    @Published var rawCollectorStatus = ""
+    @Published var rawCollectorDiagnostics = ""
     /// #34: bumped by BLEManager once a WHOOP 4.0 connection has BOTH run its connect handshake (hello +
     /// SET_CLOCK, exactly once — `connectHandshakeDone`) AND had the cmd-notify characteristic confirm
     /// subscribed (`didUpdateNotificationStateFor` for it fired with `isNotifying == true`) — whichever of

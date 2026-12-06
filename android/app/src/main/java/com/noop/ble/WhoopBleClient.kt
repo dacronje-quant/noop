@@ -60,6 +60,7 @@ import com.noop.protocol.FeatureFlagProbeReport
 import com.noop.protocol.Framing
 import com.noop.protocol.HapticClock
 import com.noop.protocol.Reassembler
+import com.noop.protocol.Whoop5NotificationStreams
 import com.noop.protocol.Whoop5Variant
 import com.noop.protocol.RebootProbeVariant
 import com.noop.protocol.Streams
@@ -480,6 +481,7 @@ data class GroundTruthImuStatus(
     val bytes: Long = 0,
     val lastPacketAtMs: Long? = null,
     val note: String = "Not started",
+    val diagnostics: String = "",
 )
 
 internal fun standardHrBufferReachedFlushThreshold(
@@ -497,26 +499,8 @@ class WhoopBleClient(
      * the same way (BLEManager.bootstrapStore).
      */
     private val repository: WhoopRepository = WhoopRepository.from(context),
-    /**
-     * Stable device id; all rows are stamped with this. Resolved at startup from
-     * [DeviceRegistry.activeDeviceId] (see NoopApplication), falling back to [DEFAULT_DEVICE_ID]
-     * ("my-whoop") — which matches the Swift default and the rest of the Android app, so behaviour
-     * is unchanged today while the registry takes over as the single source of the active id.
-     *
-     * `@Volatile` because #1881 added a SECOND cross-thread writer: [adoptSourceIdentity] resolves the
-     * connected strap's row on [ioScope] (the Room registry read is `suspend`) and re-points from there,
-     * while the persist sites read this on the BLE handler thread. Without it that thread could keep
-     * reading the pre-connect value and file the link's rows under the wrong device — the exact bug.
-     *
-     * MUTABLE (multi-WHOOP, MW-3): [setActiveDeviceId] re-points it so a WHOOP→WHOOP switch attributes
-     * new samples to the newly-active WHOOP immediately, without waiting for a relaunch. The single-WHOOP
-     * path NEVER reassigns it (the coordinator only calls [setActiveDeviceId] for a non-legacy WHOOP), so
-     * with one WHOOP it stays "my-whoop" throughout — byte-for-byte today's behaviour. The live persist
-     * sites + the analyze pass read this field directly; the [Backfiller] captured its own copy at
-     * construction, so [setActiveDeviceId] re-points that too (see there).
-     */
-    @Volatile
-    private var deviceId: String = DEFAULT_DEVICE_ID,
+    // Startup value of the [deviceId] property declared at the top of the class body.
+    startupDeviceId: String = DEFAULT_DEVICE_ID,
     /** Durable trim-cursor store for the offload safe-trim watermark (see [Backfiller]). */
     private val cursorStore: TrimCursorStore = PrefsTrimCursorStore(context),
     /**
@@ -535,6 +519,32 @@ class WhoopBleClient(
     /** Fire-and-forget notification after a true HISTORY_COMPLETE only. The sink must only enqueue. */
     private val successfulOffloadSink: () -> Unit = {},
 ) {
+
+    /**
+     * Stable device id; all rows are stamped with this. Resolved at startup from
+     * [DeviceRegistry.activeDeviceId] (see NoopApplication), falling back to [DEFAULT_DEVICE_ID]
+     * ("my-whoop") — which matches the Swift default and the rest of the Android app, so behaviour
+     * is unchanged today while the registry takes over as the single source of the active id.
+     *
+     * `@Volatile` because #1881 added a SECOND cross-thread writer: [adoptSourceIdentity] resolves the
+     * connected strap's row on [ioScope] (the Room registry read is `suspend`) and re-points from there,
+     * while the persist sites read this on the BLE handler thread. Without it that thread could keep
+     * reading the pre-connect value and file the link's rows under the wrong device — the exact bug.
+     *
+     * MUTABLE (multi-WHOOP, MW-3): [setActiveDeviceId] re-points it so a WHOOP→WHOOP switch attributes
+     * new samples to the newly-active WHOOP immediately, without waiting for a relaunch. The single-WHOOP
+     * path NEVER reassigns it (the coordinator only calls [setActiveDeviceId] for a non-legacy WHOOP), so
+     * with one WHOOP it stays "my-whoop" throughout — byte-for-byte today's behaviour. The live persist
+     * sites + the analyze pass read this field directly; the [Backfiller] captured its own copy at
+     * construction, so [setActiveDeviceId] re-points that too (see there).
+     *
+     * Readable outside this class so the Raw Data Collector registers a session under the id its IMU
+     * samples are filed under (Swift reads `BLEManager.deviceId` the same way). Only [setActiveDeviceId]
+     * writes it.
+     */
+    @Volatile
+    var deviceId: String = startupDeviceId
+        private set
 
     companion object {
         private const val TAG = "WhoopBleClient"
@@ -2604,11 +2614,32 @@ class WhoopBleClient(
     private var groundTruthImuSessionId: String? = null
     private var groundTruthImuStoppedAtMs = 0L
     private var unexpectedImuStopAtMs = 0L
+    private val rawNotifyChannels = mutableSetOf<UUID>()
+    private val rawNotifyCounts = mutableMapOf<UUID, Long>()
+    private var rawNotifyBytes = 0L
+    private var rawFrames = 0L
+    private var rawRejected = 0L
+    private var rawFramingDropsAtStart = 0
+    private var rawImuCandidates = 0L
+    private var rawImuDecoded = 0L
+    private var rawImuUnrouted = 0L
+    private var rawImuAlreadyStored = 0L
+    private var rawImuFirstRealtimeGap: String? = null
+    private var rawImuFirstHistoryGap: String? = null
+    private var rawImuWriteErrors = 0L
+    private var rawDiagnosticsAtMs = 0L
+    private val rawRequestSequences = java.util.concurrent.ConcurrentHashMap<CommandNumber, Int>()
+    private val rawActivationResults = mutableMapOf<CommandNumber, Int>()
+    private val rawActivationCommands = setOf(CommandNumber.START_RAW_DATA, CommandNumber.TOGGLE_IMU_MODE)
+    private val rawDiagnosticCommands = rawActivationCommands + setOf(
+        CommandNumber.STOP_RAW_DATA, CommandNumber.GET_DATA_RANGE, CommandNumber.SEND_HISTORICAL_DATA,
+    )
 
     /** Start the hardware-confirmed WHOOP 5 realtime IMU mode for an explicit ground-truth session. */
     @Synchronized
     fun startGroundTruthImuCapture(sessionId: String): Boolean {
-        if (gatt == null || cmdCharacteristic == null) {
+        if (groundTruthImuSessionId == sessionId) return true
+        if (gatt == null || cmdCharacteristic == null || !didBond || !connectHandshakeDone) {
             _groundTruthImuStatus.value = GroundTruthImuStatus(
                 sessionId = sessionId,
                 note = "Band not connected / command channel not ready",
@@ -2622,6 +2653,18 @@ class WhoopBleClient(
             )
             return false
         }
+        if (rawNotifyChannels.isEmpty()) {
+            _groundTruthImuStatus.value = GroundTruthImuStatus(
+                sessionId = sessionId, note = "WHOOP notification subscriptions incomplete",
+            )
+            publishRawDiagnostics(force = true)
+            return false
+        }
+        resetRawCounters()
+        rawActivationResults.clear()
+        _groundTruthImuStatus.value = GroundTruthImuStatus(
+            sessionId = sessionId, requested = true, note = "IMU activation queued; awaiting strap replies",
+        )
         groundTruthImuSessionId = sessionId
         groundTruthImuStoppedAtMs = 0L
         groundTruthImuCommandAllowed = true
@@ -2634,15 +2677,26 @@ class WhoopBleClient(
         } finally {
             groundTruthImuCommandAllowed = false
         }
-        log("Ground-truth realtime IMU requested ON (session=$sessionId)")
-        _groundTruthImuStatus.update { it.copy(requested = true, note = "IMU requested; waiting for packets") }
+        publishRawDiagnostics(force = true)
+        val link = gatt
+        val startSequence = rawRequestSequences[CommandNumber.START_RAW_DATA]
+        handler.postDelayed({
+            if (gatt === link && groundTruthImuSessionId == sessionId &&
+                rawRequestSequences[CommandNumber.START_RAW_DATA] == startSequence) {
+                if (_groundTruthImuStatus.value.packets == 0L &&
+                    rawActivationCommands.any { rawActivationResults[it] in listOf(null, 2) }) {
+                    _groundTruthImuStatus.update { it.copy(note = "IMU activation reply incomplete") }
+                }
+                publishRawDiagnostics(force = true)
+            }
+        }, 8_000L)
         return true
     }
 
     /** Stop the realtime IMU before closing its lossless length-prefixed frame file. */
     @Synchronized
     fun stopGroundTruthImuCapture() {
-        if (connectedFamily == DeviceFamily.WHOOP5 && gatt != null && cmdCharacteristic != null) {
+        if (groundTruthImuSessionId != null && connectedFamily == DeviceFamily.WHOOP5 && commandChannelReady) {
             groundTruthImuCommandAllowed = true
             try {
                 send(CommandNumber.STOP_RAW_DATA, byteArrayOf(1), withResponse = true)
@@ -2655,6 +2709,7 @@ class WhoopBleClient(
         groundTruthImuSessionId = null
         groundTruthImuStoppedAtMs = System.currentTimeMillis()
         _groundTruthImuStatus.update { it.copy(requested = false, note = "Stopped; accepting history repair") }
+        publishRawDiagnostics(force = true)
         // The collector closes its window before this call. A running history repair keeps HIGH;
         // otherwise release now and let the next offload acquire a fresh bounded lease.
         refreshConnectionPriority()
@@ -2666,27 +2721,105 @@ class WhoopBleClient(
     }
 
     @Synchronized
-    private fun recordGroundTruthImuFrame(frame: ByteArray) {
-        if (frame.size <= 8) return
+    private fun recordGroundTruthImuFrame(frame: ByteArray, history: Boolean) {
         val packetType = frame[8].toInt() and 0xFF
-        // Decode, not the transport packet type, is authoritative: history replay can wrap the same
-        // 100 Hz payload differently from realtime delivery.
+        if (frame[1].toInt() != 1 || (packetType != 43 && (packetType != 47 || frame[9].toInt() != 21))) return
+        val report = _groundTruthImuStatus.value.sessionId != null
+        if (report) rawImuCandidates++
+        val columns = if (frame[9].toInt() == 21) Whoop5RawImu.rawColumns(frame) else null
+        val ts = PuffinDeepBufferLog.strapTs(frame)
+        if (columns == null || ts == null || ts == 0L) {
+            if (report && rawImuCandidates - rawImuDecoded == 1L) {
+                val counts = Whoop5RawImu.sampleCounts(frame)?.let { (accel, gyro) -> "$accel/$gyro" } ?: "n/a"
+                log("Raw collector skipped type=$packetType layout=${frame[9].toInt() and 0xff} " +
+                    "length=${frame.size}/${Whoop5RawImu.bufferLength} counts=$counts " +
+                    "(need ${Whoop5RawImu.sampleCount}/${Whoop5RawImu.sampleCount}) ts=${ts ?: "n/a"}")
+            }
+            return
+        }
+        if (report) rawImuDecoded++
         runCatching {
-            val routed = ImuSessionFileStore(context).append(deviceId, frame)
+            val now = System.currentTimeMillis()
+            val routed = ImuSessionFileStore(context).append(deviceId, ts, columns, now)
+            if (!report) return
             if (routed > 0) {
-                val now = System.currentTimeMillis()
                 _groundTruthImuStatus.update {
                     it.copy(
                         packets = it.packets + 1,
                         bytes = it.bytes + frame.size,
                         lastPacketAtMs = now,
-                        note = "Receiving IMU packet type $packetType",
+                        note = if (history) "Recovered IMU from history" else "Receiving realtime IMU",
                     )
+                }
+            } else {
+                val gap = ImuSessionFileStore(context).routingGap(deviceId, ts)
+                if (gap == null) {
+                    rawImuAlreadyStored++
+                } else {
+                    rawImuUnrouted++
+                    val source = if (history) "history" else "realtime"
+                    if (history && rawImuFirstHistoryGap == null) rawImuFirstHistoryGap = gap
+                    else if (!history && rawImuFirstRealtimeGap == null) rawImuFirstRealtimeGap = gap
+                    else return
+                    log("Raw collector: first $source IMU second not stored ($gap)")
                 }
             }
         }.onFailure {
+            if (report) rawImuWriteErrors++
             log("Ground-truth IMU append failed (${it.javaClass.simpleName})")
             _groundTruthImuStatus.update { status -> status.copy(note = "Write failed: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    private fun resetRawCounters() {
+        rawNotifyCounts.clear()
+        rawNotifyBytes = 0
+        rawFrames = 0
+        rawRejected = 0
+        rawFramingDropsAtStart = whoop5Streams.belowMinimumLengthDrops + whoop5Streams.headerChecksumDrops
+        rawImuCandidates = 0
+        rawImuDecoded = 0
+        rawImuUnrouted = 0
+        rawImuAlreadyStored = 0
+        rawImuFirstRealtimeGap = null
+        rawImuFirstHistoryGap = null
+        rawImuWriteErrors = 0
+        rawDiagnosticsAtMs = 0
+    }
+
+    private fun publishRawDiagnostics(force: Boolean = false) {
+        if (_groundTruthImuStatus.value.sessionId == null) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - rawDiagnosticsAtMs < 1_000L) return
+        rawDiagnosticsAtMs = now
+        val channels = WHOOP5_NOTIFY_CHARS.joinToString(", ") {
+            "${it.toString().substring(4, 8)}=${rawNotifyCounts[it] ?: 0}${if (it in rawNotifyChannels) "+" else "-"}"
+        }
+        val framingDrops = whoop5Streams.belowMinimumLengthDrops + whoop5Streams.headerChecksumDrops - rawFramingDropsAtStart
+        val firstGap = (rawImuFirstRealtimeGap?.let { "realtime: $it" } ?: rawImuFirstHistoryGap?.let { "history: $it" })
+            ?.let { " (first $it)" }.orEmpty()
+        val line = "Notify $channels ($rawNotifyBytes B, + subscribed); frames $rawFrames, invalid $rawRejected, " +
+            "header drops $framingDrops; full R21 decoded $rawImuDecoded/$rawImuCandidates raw frames, " +
+            "already stored $rawImuAlreadyStored, not stored $rawImuUnrouted$firstGap, write errors $rawImuWriteErrors"
+        _groundTruthImuStatus.update { it.copy(diagnostics = line) }
+        if (force) log("Raw collector: $line")
+    }
+
+    private fun noteRawCommandReply(frame: ByteArray) {
+        if (frame[1].toInt() != 1 || frame[8].toInt() != 36 || frame.size < 20) return
+        val op = frame[10].toInt() and 0xff
+        val cmd = rawDiagnosticCommands.firstOrNull { it.rawValue == op } ?: return
+        val origin = frame[11].toInt() and 0xff
+        if (rawRequestSequences[cmd] != origin) return
+        val result = frame[12].toInt() and 0xff
+        log("Raw/history command reply ${cmd.name} request=$origin result=$result")
+        if (groundTruthImuSessionId == null || cmd !in rawActivationCommands) return
+        rawActivationResults[cmd] = result
+        if (_groundTruthImuStatus.value.packets > 0) return
+        if (result != 1 && result != 2) {
+            _groundTruthImuStatus.update { it.copy(note = "${cmd.name}: strap returned result $result") }
+        } else if (rawActivationCommands.all { rawActivationResults[it] == 1 }) {
+            _groundTruthImuStatus.update { it.copy(note = "IMU activation accepted; waiting for packets") }
         }
     }
 
@@ -2738,6 +2871,7 @@ class WhoopBleClient(
     /** Frame reassembler for the fragmented custom notify chars (port of Reassembler). Reassigned per
      *  connection with the detected family — WHOOP5/MG frames use a different length encoding. */
     private var reassembler = Reassembler()
+    private var whoop5Streams = Whoop5NotificationStreams<UUID>()
 
     /** Rolling command sequence byte; incremented before each send. ATOMIC because `send()` is called from
      *  BOTH the GATT binder thread (the connect handshake, offload acks, the bond frame) and the main thread
@@ -3158,6 +3292,7 @@ class WhoopBleClient(
         deviceId = deviceId,
         cursorStore = cursorStore,
         ackTrim = { trim, endData -> ackHistoricalChunk(trim, endData) },
+        flushImuBeforeTrim = { id -> ImuSessionFileStore(context).flushDevice(id) },
         onBankedOffload = { counts -> addBankedOffload(counts) },
         onChunkCommitted = { batch -> onBackfillChunkCommitted(batch) },
         onConsoleChunk = { consoleChunksThisSession += 1 },
@@ -4655,6 +4790,10 @@ class WhoopBleClient(
             val puffinPayload = if (isHaptics) maverickHapticBody(payload) else payload
             val s = seq.incrementAndGet() and 0xFF
             val frame = Framing.puffinCommandFrame(cmd = puffinCmd, seq = s, payload = puffinPayload)
+            if (cmd in rawDiagnosticCommands) {
+                rawRequestSequences[cmd] = s
+                log("Raw/history command queued ${cmd.name} request=$s")
+            }
             enqueueWrite(PendingWrite(frame, withResponse, cmd))
             val cmdNote = if (isHaptics) " cmd=0x13" else ""
             log("→ ${cmd.name} payload=${puffinPayload.toHex()} (puffin$cmdNote)")
@@ -7996,7 +8135,7 @@ class WhoopBleClient(
 
             // This with-response write is done; release the in-flight slot and send the next.
             writeInFlight = false
-            drainWriteQueue()
+            resumeGattQueues()
         }
 
         override fun onDescriptorWrite(
@@ -8004,6 +8143,10 @@ class WhoopBleClient(
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
+            if (g !== gatt) return
+            descriptor.characteristic?.uuid?.takeIf { descriptor.uuid == CCCD && it in WHOOP5_NOTIFY_CHARS }?.let {
+                if (status == BluetoothGatt.GATT_SUCCESS) rawNotifyChannels.add(it) else rawNotifyChannels.remove(it)
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log("Notify enable failed for ${descriptor.characteristic?.uuid}: ${gattStatusLabel(status)}")
                 // #1635: on the puffin notify chars during the unbonded probe, this IS the result — the
@@ -8034,7 +8177,7 @@ class WhoopBleClient(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            onInbound(characteristic.uuid, value)
+            if (g === gatt) onInbound(characteristic.uuid, value)
         }
 
         @Deprecated("Deprecated in API 33; retained for API 26..32 where the value-bearing overload isn't called")
@@ -8044,7 +8187,7 @@ class WhoopBleClient(
         ) {
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
-            onInbound(characteristic.uuid, value)
+            if (g === gatt) onInbound(characteristic.uuid, value)
         }
 
         // Result of an explicit readCharacteristic (refreshBattery's 0x2A19 read) — route it like a
@@ -8221,9 +8364,24 @@ class WhoopBleClient(
                 // into the connection's reject tally right after the feed that may have grown it —
                 // otherwise it would disappear without trace. Idempotent, so once per notification is
                 // both correct and cheap. Twin of the Swift `FrameRouter.noteReassemblerDrops`.
-                val completedFrames = reassembler.feed(bytes)
-                rejectTally.absorbReassemblerDrops(reassembler.belowMinimumLengthDrops)
-                rejectTally.absorbReassemblerHeaderDrops(reassembler.headerChecksumDrops)
+                val whoop5 = uuid in WHOOP5_NOTIFY_CHARS
+                val reportRaw = whoop5 && _groundTruthImuStatus.value.sessionId != null
+                val completedFrames = if (whoop5) {
+                    if (reportRaw) {
+                        rawNotifyCounts[uuid] = (rawNotifyCounts[uuid] ?: 0L) + 1
+                        rawNotifyBytes += bytes.size
+                    }
+                    whoop5Streams.feed(uuid, bytes).also {
+                        rejectTally.absorbReassemblerDrops(whoop5Streams.belowMinimumLengthDrops)
+                        rejectTally.absorbReassemblerHeaderDrops(whoop5Streams.headerChecksumDrops)
+                    }
+                } else {
+                    reassembler.feed(bytes).also {
+                        rejectTally.absorbReassemblerDrops(reassembler.belowMinimumLengthDrops)
+                        rejectTally.absorbReassemblerHeaderDrops(reassembler.headerChecksumDrops)
+                    }
+                }
+                if (reportRaw) rawFrames += completedFrames.size
                 for (frame in completedFrames) {
                   // #453 defense-in-depth: this loop runs on the GATT binder thread; an uncaught throw
                   // from ANY frame op (handleFrame, a decoder, the inline date-format, log) would crash
@@ -8234,17 +8392,22 @@ class WhoopBleClient(
                     // handleFrame's replayedOffload gate, so evaluating it twice bounds-checked + indexed
                     // every offloaded frame for nothing. (The Swift 5/MG inbound loop already hoists this.)
                     val offloadFrame = backfilling && isOffloadFrame(frame, connectedFamily)
-                    stopUnexpectedRealtimeImu(frame, offloadFrame)
                     noteWhoop5R22Telemetry(frame, offloadFrame)  // #174
                     // #47: decode this frame ONCE and thread it to both consumers (the router below and the
                     // live collector) instead of each re-parsing it — steady-state drops 2→1 parse per live
                     // frame. Family-aware, so it's correct for WHOOP4 and 5/MG alike.
                     val parsed = Framing.parseFrame(frame, connectedFamily)
+                    if (whoop5) {
+                        if (parsed.ok) {
+                            stopUnexpectedRealtimeImu(frame, offloadFrame)
+                            noteRawCommandReply(frame)
+                            recordGroundTruthImuFrame(frame, history = (frame[8].toInt() and 0xff) == 47)
+                        } else if (reportRaw) rawRejected++
+                    }
                     // #1635: while the unbonded probe is listening, this frame is the measurement. Gated
                     // inside the call so a normal link pays one boolean read per frame.
                     noteUnbondedProbeFrame(parsed)
                     // A frame replayed as part of the historical offload (type 47/48/… during a backfill)
-                    recordGroundTruthImuFrame(frame)
                     // must not drive LIVE-only state (the charging pill). (PR #568 reimpl)
                     //
                     // NOT the same shape as iOS, despite what this said before. THIS side calls the handler
@@ -8587,7 +8750,7 @@ class WhoopBleClient(
                         // BEFORE the offload branch so it catches the burst; no-op unless capture is on.
                         writeWhoop5DeepBufferIfBig(uuid.toString(), frame, isOffloadFrame(frame, connectedFamily))
                         // #423: the queryable twin of that diagnostics line — persist the decoded IMU
-                        storeWhoop5RawImuIfBuffer(frame)
+                        if (parsed.ok) storeWhoop5RawImuIfBuffer(frame)
                     }
                     // Opt-in raw capture: record EVERY frame of the session (offload AND live flood —
                     // the offload flag lets analysis filter), BEFORE routing so frames are retained
@@ -8626,6 +8789,7 @@ class WhoopBleClient(
                     log("inbound frame handling threw ${t.javaClass.simpleName} — dropping this frame, link stays up")
                   }
                 }
+                if (reportRaw) publishRawDiagnostics()
             }
             else -> { /* ignore */ }
         }
@@ -10524,6 +10688,11 @@ class WhoopBleClient(
         drainWriteQueue()
     }
 
+    private fun resumeGattQueues() {
+        val link = gatt ?: return
+        if (cccdQueue.isNotEmpty()) drainCccdQueue(link) else drainWriteQueue()
+    }
+
     @SuppressLint("MissingPermission")
     private fun drainWriteQueue() {
         // Serialise onto the GATT thread (main looper) — see connectGatt(..., handler). A command
@@ -10532,7 +10701,7 @@ class WhoopBleClient(
             handler.post { drainWriteQueue() }
             return
         }
-        if (writeInFlight) return
+        if (writeInFlight || cccdInFlight || cccdQueue.isNotEmpty()) return
         gatt ?: return
         val ops = gattOps ?: return
         val ch = cmdCharacteristic ?: return
@@ -10605,7 +10774,7 @@ class WhoopBleClient(
                     log("realtime toggle dropped — reconciling on the next keep-alive tick (#312)")
                 }
                 writeRetries = 0
-                drainWriteQueue()
+                resumeGattQueues()
             }
             return
         }
@@ -10617,7 +10786,7 @@ class WhoopBleClient(
         if (!item.withResponse) {
             handler.postDelayed({
                 writeInFlight = false
-                drainWriteQueue()
+                resumeGattQueues()
             }, WITHOUT_RESPONSE_PACE_MS)
         }
     }
@@ -11021,7 +11190,7 @@ class WhoopBleClient(
             handler.post { drainCccdQueue(g) }
             return
         }
-        if (cccdInFlight) return
+        if (cccdInFlight || writeInFlight) return
         val ch = cccdQueue.poll()
         if (ch == null) {
             // #1635: the unbonded probe's own drain. BEFORE the bonded branch because that one requires
@@ -11070,6 +11239,7 @@ class WhoopBleClient(
             // operation at a time. This is the fix for issue #12: the bond/hello no longer races the
             // CCCD descriptor writes (which had silently dropped every subscription).
             startSession(g)
+            drainWriteQueue()
             return
         }
         val ops = gattOps ?: return
@@ -11081,7 +11251,13 @@ class WhoopBleClient(
         val notifyOk = safeGatt("setCharacteristicNotification") {
             ops.setCharacteristicNotificationCompat(ch, true)
         }
-        if (!notifyOk && gatt == null) return   // safeGatt tore down — link is gone
+        if (!notifyOk) {
+            if (gatt == null) return   // safeGatt tore down — link is gone
+            log("Local notification registration failed for ${ch.uuid}")
+            cccdInFlight = false
+            drainCccdQueue(g)
+            return
+        }
         val cccd = ch.getDescriptor(CCCD)
         if (cccd == null) {
             log("No CCCD on ${ch.uuid}; skipping")
@@ -12612,6 +12788,16 @@ class WhoopBleClient(
 
     /** Clear per-connection state. Port of the flag resets in didConnect / didDisconnectPeripheral. */
     private fun reset() {
+        if (groundTruthImuSessionId != null) {
+            _groundTruthImuStatus.update { it.copy(requested = false, note = "BLE link closed; reconnect to resume IMU") }
+            publishRawDiagnostics(force = true)
+        }
+        groundTruthImuSessionId = null
+        rawNotifyChannels.clear()
+        rawRequestSequences.clear()
+        rawActivationResults.clear()
+        whoop5Streams = Whoop5NotificationStreams()
+        resetRawCounters()
         didBond = false
         explicitBondRequestedThisLink = false   // #1635: one createBond attempt per link
         sawBondTransitionThisLink = false

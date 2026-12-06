@@ -43,11 +43,13 @@ struct RawDataCollectorView: View {
         .task {
             // Restore a session after navigation/process lifecycle changes. The BLE layer rejects a
             // duplicate arm, so this is safe when capture never stopped.
-            if let active = store.active, live.bonded { _ = model.ble.startGroundTruthRawCapture(sessionId: active.id) }
+            if let active = store.active, live.rawCollectorReady {
+                _ = model.ble.startGroundTruthRawCapture(sessionId: active.id)
+            }
             await refreshImuCoverage()
         }
-        .onChangeCompat(of: live.bonded) { bonded in
-            if bonded, let active = store.active { _ = model.ble.startGroundTruthRawCapture(sessionId: active.id) }
+        .onChangeCompat(of: live.rawCollectorReady) { ready in
+            if ready, let active = store.active { _ = model.ble.startGroundTruthRawCapture(sessionId: active.id) }
         }
         .confirmationDialog("Delete this session?", isPresented: Binding(
             get: { deleteCandidate != nil }, set: { if !$0 { deleteCandidate = nil } }
@@ -97,9 +99,19 @@ struct RawDataCollectorView: View {
                      ? "History sync: running (\(live.syncChunksThisSession) chunks)"
                      : "History sync: idle")
                     .foregroundStyle(StrandPalette.textSecondary)
-                if let active = store.active {
+                if let error = live.lastSyncError {
+                    Text(verbatim: error).foregroundStyle(StrandPalette.textSecondary)
+                }
+                if !live.rawCollectorStatus.isEmpty {
+                    Text(verbatim: live.rawCollectorStatus).foregroundStyle(StrandPalette.accent)
+                } else if let active = store.active {
                     Text("Realtime IMU: session active since \(Self.time(active.startedAtMs))")
                         .foregroundStyle(StrandPalette.accent)
+                }
+                if !live.rawCollectorDiagnostics.isEmpty {
+                    Text(verbatim: live.rawCollectorDiagnostics)
+                        .font(StrandFont.subhead)
+                        .foregroundStyle(StrandPalette.textSecondary)
                 }
             }
             .font(StrandFont.subhead)
@@ -293,9 +305,7 @@ struct RawDataCollectorView: View {
 
     private func start() {
         guard let session = store.start(deviceId: model.ble.deviceId) else { return }
-        guard model.ble.startGroundTruthRawCapture(sessionId: session.id) else {
-            store.stop(); store.removeMetadata(session.id); return
-        }
+        _ = model.ble.startGroundTruthRawCapture(sessionId: session.id)
     }
 
     private func stop() async {

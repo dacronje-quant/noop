@@ -2446,6 +2446,8 @@ class WhoopRepository(
     }
 
     suspend fun latestHrSampleTs(deviceId: String): Long? = dao.latestHrSampleTs(deviceId)
+
+    suspend fun latestCollectorSensorTs(deviceId: String): Long? = dao.latestCollectorSensorTs(deviceId)
     suspend fun latestHr(deviceId: String): HrSample? = dao.latestHr(deviceId)
     suspend fun latestBattery(deviceId: String): BatterySample? = dao.latestBattery(deviceId)
 

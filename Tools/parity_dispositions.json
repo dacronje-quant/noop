@@ -631,6 +631,22 @@
       "identity_sha256": "0a596954a39a4e5d3f82572ed5b3bed5a1b32f48a0d42422553ca7a8c60ec783",
       "platform": "kotlin",
       "rationale": "Android Health Connect import change-detection and non-destructive Room merge filter."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/data/WhoopDao.kt::latestCollectorSensorTs/1#1",
+      "identity_sha256": "72e6d65373d878490573577a6838dc1faa57d77511e28302fb025fc8add99d4e",
+      "platform": "kotlin",
+      "rationale": "Room query for the Android collector's existing decoded-sensor age display. Apple shows offload state and session coverage in its collector."
+    },
+    {
+      "type": "platform_specific",
+      "kind": "add-unpaired-function",
+      "identity": "kotlin\u0000android/app/src/main/java/com/noop/data/WhoopRepository.kt::latestCollectorSensorTs/1#1",
+      "identity_sha256": "f8b857fe782a573e6aab2b8c6cfe8a87ed21ecd166142220e0049adaa03e3838",
+      "platform": "kotlin",
+      "rationale": "Repository bridge for the Android collector's existing sensor-age readout. Apple's collector exposes history status without an equivalent age readout."
     }
   ]
 }

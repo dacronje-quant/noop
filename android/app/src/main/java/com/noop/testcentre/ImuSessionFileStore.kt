@@ -2,7 +2,6 @@ package com.noop.testcentre
 
 import android.content.Context
 import com.noop.data.StreamPersistence
-import com.noop.protocol.Whoop5RawImu
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -94,10 +93,7 @@ class ImuSessionFileStore(private val context: Context) {
         Stats(disk + pendingBytes, covered.size, covered.minOrNull())
     }
 
-    fun append(deviceId: String, frame: ByteArray, receivedAtMs: Long = System.currentTimeMillis()): Int = synchronized(lock) {
-        val decoded = Whoop5RawImu.decode(frame) ?: return 0
-        val columns = Whoop5RawImu.rawColumns(frame) ?: return 0
-        val ts = decoded.baseTs
+    fun append(deviceId: String, ts: Long, columns: ShortArray, receivedAtMs: Long): Int = synchronized(lock) {
         var writes = 0
         for (id in ids()) {
             if (prefs.getString("$id.device", null) != deviceId) continue
@@ -112,6 +108,29 @@ class ImuSessionFileStore(private val context: Context) {
             writes++
         }
         writes
+    }
+
+    /** Why [append] stored nothing for strap second [ts]: null when every session window holding it already
+     *  has that second (a history replay of realtime data), otherwise the routing gap — no session for
+     *  [deviceId], or the nearest session window and how far [ts] falls outside it. Reads routing state only.
+     *  Swift twin: `ImuSessionFileStore.routingGap`. */
+    fun routingGap(deviceId: String, ts: Long): String? = synchronized(lock) {
+        val all = ids()
+        val owned = all.filter { prefs.getString("$it.device", null) == deviceId }
+        if (owned.isEmpty()) {
+            val owners = all.mapNotNull { prefs.getString("$it.device", null) }.toSortedSet()
+            return@synchronized "no session for strap $deviceId; sessions belong to " +
+                owners.joinToString().ifEmpty { "no strap" }
+        }
+        val windows = owned.map { id ->
+            prefs.getLong("$id.from", Long.MAX_VALUE) to
+                (if (prefs.contains("$id.to")) prefs.getLong("$id.to", Long.MIN_VALUE) else null)
+        }
+        if (windows.any { (from, to) -> ts >= from && (to == null || ts <= to) }) return@synchronized null
+        val (from, to) = windows.minBy { (from, to) -> if (ts < from) from - ts else ts - (to ?: ts) }
+        val window = "$from..${to ?: "open"}"
+        if (ts < from) "strap time $ts is ${from - ts} s before session window $window"
+        else "strap time $ts is ${ts - (to ?: ts)} s after session window $window"
     }
 
     /** Exact selected interval, still in the canonical decoded .imus format. */
@@ -163,14 +182,35 @@ class ImuSessionFileStore(private val context: Context) {
     }
 
     private fun flushSession(id: String) = pending.keys.filter { it.startsWith("$id/") }.toList().forEach(::flushKey)
+
+    fun flushDevice(deviceId: String) = synchronized(lock) {
+        ids().filter { prefs.getString("$it.device", null) == deviceId }.forEach(::flushSession)
+    }
+
     private fun flushKey(key: String) {
-        val records = pending.remove(key).orEmpty(); if (records.isEmpty()) return
-        val id = key.substringBefore('/'); val bucket = key.substringAfter('/').toLong()
-        val file = segmentFile(id, bucket); file.parentFile?.mkdirs(); val newFile = !file.exists()
-        DataOutputStream(FileOutputStream(file, true).buffered()).use { out ->
-            if (newFile) writeHeader(out, bucket)
-            writeBlock(out, records)
+        val records = pending[key] ?: return
+        val id = key.substringBefore('/')
+        val bucket = key.substringAfter('/').toLong()
+        val file = segmentFile(id, bucket)
+        file.parentFile?.mkdirs()
+        while (records.isNotEmpty()) {
+            val block = records.subList(0, minOf(records.size, BLOCK_SECONDS))
+            val originalLength = file.length()
+            FileOutputStream(file, true).use { stream ->
+                val out = DataOutputStream(stream.buffered())
+                try {
+                    if (originalLength == 0L) writeHeader(out, bucket)
+                    writeBlock(out, block)
+                    out.flush()
+                    stream.fd.sync()
+                } catch (failure: java.io.IOException) {
+                    runCatching { stream.channel.truncate(originalLength) }
+                    throw failure
+                }
+            }
+            block.clear()
         }
+        pending.remove(key)
     }
 
     private fun writeHeader(out: DataOutputStream, bucket: Long) {

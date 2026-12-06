@@ -44,6 +44,20 @@ final class Whoop5RawImuTests: XCTestCase {
         XCTAssertNil(Whoop5RawImu.decode(oversized))   // exact-length contract, not a valid prefix
     }
 
+    func testSampleCountsReportPartlyFilledBuffersThatDecodeRejects() {
+        let real = Whoop5RawImu.sampleCounts(Self.realFrameBytes)
+        XCTAssertEqual(real?.accel, 100)
+        XCTAssertEqual(real?.gyro, 100)
+        var partial = syntheticFrame(i: 0, axLSB: 0, gxLSB: 0)
+        partial[24] = 64                                            // countA = 64, countB stays 100
+        XCTAssertEqual(Whoop5RawImu.sampleCounts(partial)?.accel, 64)
+        XCTAssertEqual(Whoop5RawImu.sampleCounts(partial)?.gyro, 100)
+        XCTAssertNil(Whoop5RawImu.rawColumns(partial))
+        // Both counts need offset 630..631; one byte short of that has no gyro count to report.
+        XCTAssertEqual(Whoop5RawImu.sampleCounts([UInt8](repeating: 0, count: 632))?.gyro, 0)
+        XCTAssertNil(Whoop5RawImu.sampleCounts([UInt8](repeating: 0, count: 631)))
+    }
+
     func testDecodesRealBufferAsGravityShell() {
         let f = Self.realFrameBytes
         XCTAssertEqual(f.count, Whoop5RawImu.bufferLength)
@@ -62,6 +76,16 @@ final class Whoop5RawImuTests: XCTestCase {
         let gyroMean = frame.samples.map { ($0.gx * $0.gx + $0.gy * $0.gy + $0.gz * $0.gz).squareRoot() }
             .reduce(0, +) / 100.0
         XCTAssertLessThan(gyroMean, 200.0, "resting gyro magnitude should be small")
+    }
+
+    func testInterleavedCharacteristicsKeepTheirOwnFrameFragments() {
+        let raw = Self.realFrameBytes
+        var streams = Whoop5NotificationStreams<Int>()
+        XCTAssertTrue(streams.feed(Array(raw.prefix(244)), on: 5).isEmpty)
+        XCTAssertEqual(streams.feed(raw, on: 7), [raw])
+        let resumed = streams.feed(Array(raw.dropFirst(244)), on: 5)
+        XCTAssertEqual(resumed, [raw])
+        XCTAssertTrue(verifyFrame(raw, family: .whoop5).ok)
     }
 
     /// One real 1244-byte type-0x2F IMU buffer captured off a WHOOP 5.0 (fw 50.40.1.0), #423.

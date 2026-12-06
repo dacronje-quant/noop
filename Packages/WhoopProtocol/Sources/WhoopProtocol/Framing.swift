@@ -323,6 +323,23 @@ public func puffinCommandFrame(cmd: UInt8, seq: UInt8, payload: [UInt8] = [0x00]
     return frame
 }
 
+/// Each 5/MG notify characteristic carries an independent stream of frame fragments.
+public struct Whoop5NotificationStreams<Channel: Hashable> {
+    private var streams: [Channel: Reassembler] = [:]
+
+    public init() {}
+
+    public var belowMinimumLengthDrops: Int { streams.values.reduce(0) { $0 + $1.belowMinimumLengthDrops } }
+    public var headerChecksumDrops: Int { streams.values.reduce(0) { $0 + $1.headerChecksumDrops } }
+
+    /// Kotlin twin: `Whoop5NotificationStreams.feed`.
+    public mutating func feed(_ fragment: [UInt8], on channel: Channel) -> [[UInt8]] {
+        let stream = streams[channel] ?? Reassembler(family: .whoop5)
+        streams[channel] = stream
+        return stream.feed(fragment)
+    }
+}
+
 /// Accumulate BLE notification fragments into complete frames.
 /// A complete frame is `length + 4` bytes where length = u16 LE at buf[1..3], and never smaller than
 /// the family minimum in `FrameLimits` — a start-of-frame declaring less is dropped and the stream

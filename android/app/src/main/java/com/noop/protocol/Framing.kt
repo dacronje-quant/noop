@@ -73,6 +73,18 @@ private fun payloadLimitOf(frame: ByteArray, trailerStart: Int?): Int {
     return minOf(maxOf(0, trailerStart), frame.size)
 }
 
+/** Each 5/MG notify characteristic carries an independent stream of frame fragments. */
+class Whoop5NotificationStreams<Channel> {
+    private val streams = mutableMapOf<Channel, Reassembler>()
+
+    val belowMinimumLengthDrops: Int get() = streams.values.sumOf { it.belowMinimumLengthDrops }
+    val headerChecksumDrops: Int get() = streams.values.sumOf { it.headerChecksumDrops }
+
+    /** Swift twin: `Whoop5NotificationStreams.feed`. */
+    fun feed(channel: Channel, fragment: ByteArray): List<ByteArray> =
+        streams.getOrPut(channel) { Reassembler(DeviceFamily.WHOOP5) }.feed(fragment)
+}
+
 /**
  * Accumulate BLE notification fragments into complete frames.
  *

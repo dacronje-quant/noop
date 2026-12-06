@@ -93,6 +93,14 @@ public enum Whoop5RawImu {
         return out
     }
 
+    /// The accelerometer and gyroscope valid-sample counts (frame offsets 24 and 630), or nil when `f` is
+    /// too short to hold both. For diagnostics only: `decode` and `rawColumns` still require 100 of each.
+    /// Kotlin twin: `Whoop5RawImu.sampleCounts`.
+    public static func sampleCounts(_ f: [UInt8]) -> (accel: Int, gyro: Int)? {
+        guard f.count >= countBOff + 2 else { return nil }
+        return (u16(f, countAOff), u16(f, countBOff))
+    }
+
     /// The strap unix-second stamp of this 1-second buffer (frame offset 15), or nil if too short. Public
     /// so the capture seam can key a stored row without re-reading internal offsets (#423).
     public static func baseTs(_ f: [UInt8]) -> Int? {

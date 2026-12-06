@@ -1,6 +1,5 @@
 import Compression
 import Foundation
-import WhoopProtocol
 
 /// Canonical decoded 100 Hz IMU storage: UTC half-hour files with appendable 30-second zlib blocks.
 @MainActor
@@ -61,21 +60,40 @@ final class ImuSessionFileStore {
     }
 
     @discardableResult
-    func append(deviceId: String, frame: [UInt8], receivedAtMs: Int64) -> Int {
-        guard let ts = Whoop5RawImu.baseTs(frame), let columns = Whoop5RawImu.rawColumns(frame) else { return 0 }
+    func append(deviceId: String, ts: Int64, columns: [Int16], receivedAtMs: Int64) -> Int {
         var count = 0
-        for window in windows() where window.deviceId == deviceId && Int64(ts) >= window.from
-            && (window.to == nil || Int64(ts) <= window.to!) {
-            let bucket = Self.bucketStart(Int64(ts)), url = segmentFile(window.id, bucket)
+        for window in windows() where window.deviceId == deviceId && ts >= window.from
+            && ts <= (window.to ?? Int64.max) {
+            let bucket = Self.bucketStart(ts), url = segmentFile(window.id, bucket)
             var timestamps = seen[url.path] ?? scan(url)
-            guard timestamps.insert(Int64(ts)).inserted else { continue }
+            guard timestamps.insert(ts).inserted else { continue }
             seen[url.path] = timestamps
             let pendingKey = "\(window.id)/\(bucket)"
-            pending[pendingKey, default: []].append(Record(ts: Int64(ts), receivedAtMs: receivedAtMs, columns: columns))
+            pending[pendingKey, default: []].append(Record(ts: ts, receivedAtMs: receivedAtMs, columns: columns))
             if pending[pendingKey]!.count >= Self.blockSeconds { flushKey(pendingKey) }
             count += 1
         }
         return count
+    }
+
+    /// Why `append` stored nothing for strap second `ts`: nil when every session window holding it already
+    /// has that second (a history replay of realtime data), otherwise the routing gap — no session for
+    /// `deviceId`, or the nearest session window and how far `ts` falls outside it. Reads routing state only.
+    /// Kotlin twin: `ImuSessionFileStore.routingGap`.
+    func routingGap(deviceId: String, ts: Int64) -> String? {
+        let all = windows()
+        let owned = all.filter { $0.deviceId == deviceId }
+        guard !owned.isEmpty else {
+            let owners = Set(all.map(\.deviceId)).sorted().joined(separator: ", ")
+            return "no session for strap \(deviceId); sessions belong to \(owners.isEmpty ? "no strap" : owners)"
+        }
+        if owned.contains(where: { ts >= $0.from && ts <= ($0.to ?? Int64.max) }) { return nil }
+        let distance = { (window: Window) -> Int64 in ts < window.from ? window.from - ts : ts - (window.to ?? ts) }
+        guard let nearest = owned.min(by: { distance($0) < distance($1) }) else { return nil }
+        let window = "\(nearest.from)..\(nearest.to.map { "\($0)" } ?? "open")"
+        return ts < nearest.from
+            ? "strap time \(ts) is \(nearest.from - ts) s before session window \(window)"
+            : "strap time \(ts) is \(ts - (nearest.to ?? ts)) s after session window \(window)"
     }
 
     func stats(_ id: String, from: Int, to: Int) -> Stats {
@@ -145,17 +163,47 @@ final class ImuSessionFileStore {
         return result
     }
 
-    private func flushSession(_ id: String) { pending.keys.filter { $0.hasPrefix("\(id)/") }.forEach(flushKey) }
-    private func flushKey(_ key: String) {
-        guard let records = pending.removeValue(forKey: key), !records.isEmpty,
+    private func flushSession(_ id: String) {
+        for key in pending.keys.filter({ $0.hasPrefix("\(id)/") }) { _ = flushKey(key) }
+    }
+
+    func flushDevice(_ deviceId: String) -> Bool {
+        let ids = Set(windows().filter { $0.deviceId == deviceId }.map(\.id))
+        return pending.keys.filter { ids.contains(String($0.prefix(while: { $0 != "/" }))) }
+            .allSatisfy(flushKey)
+    }
+
+    @discardableResult
+    private func flushKey(_ key: String) -> Bool {
+        guard let records = pending[key],
               let tail = key.split(separator: "/").last,
-              let bucket = Int64(String(tail)) else { return }
+              let bucket = Int64(String(tail)) else { return false }
         let id = String(key.split(separator: "/")[0]), url = segmentFile(id, bucket)
         try? FileManager.default.createDirectory(at: sessionDirectory(id), withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: header(bucket)) }
-        guard let handle = try? FileHandle(forWritingTo: url) else { pending[key] = records; return }
-        do { try handle.seekToEnd(); try handle.write(contentsOf: block(records)); try handle.close() }
-        catch { try? handle.close(); pending[key] = records }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return false }
+        defer { try? handle.close() }
+        var written = 0
+        while written < records.count {
+            let end = min(written + Self.blockSeconds, records.count)
+            let data = block(Array(records[written..<end]))
+            guard !data.isEmpty, let offset = try? handle.seekToEnd() else { break }
+            do {
+                if offset == 0 { try handle.write(contentsOf: header(bucket)) }
+                try handle.write(contentsOf: data)
+                try handle.synchronize()
+                written = end
+            } catch {
+                try? handle.truncate(atOffset: offset)
+                break
+            }
+        }
+        if written == records.count {
+            pending[key] = nil
+            return true
+        }
+        pending[key] = Array(records.dropFirst(written))
+        return false
     }
     private func header(_ bucket: Int64) -> Data {
         var data = Self.magic; data.appendBigEndian(bucket); data.appendBigEndian(Int32(Self.sampleRate)); data.appendBigEndian(Int32(Self.axes)); return data
@@ -180,8 +228,56 @@ final class ImuSessionFileStore {
     private static func bucketStart(_ ts: Int64) -> Int64 { ts >= 0 ? ts / segmentSeconds * segmentSeconds : ((ts - segmentSeconds + 1) / segmentSeconds) * segmentSeconds }
     private static func utcName(_ ts: Int64) -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"; return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts))) }
     private func int32(_ bytes: [UInt8], _ offset: Int) -> Int { Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16 | Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3]) }
-    private func deflate(_ input: Data) -> Data? { let capacity = input.count + 128; var output = Data(count: capacity); let written = output.withUnsafeMutableBytes { dst in input.withUnsafeBytes { src in compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, capacity, src.bindMemory(to: UInt8.self).baseAddress!, input.count, nil, COMPRESSION_ZLIB) } }; guard written > 0 else { return nil }; output.count = written; return output }
-    private func inflate(_ input: Data, size: Int) -> Data? { var output = Data(count: size); let written = output.withUnsafeMutableBytes { dst in input.withUnsafeBytes { src in compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, size, src.bindMemory(to: UInt8.self).baseAddress!, input.count, nil, COMPRESSION_ZLIB) } }; return written == size ? output : nil }
+    private func deflate(_ input: Data) -> Data? {
+        let capacity = input.count + 128
+        var compressed = Data(count: capacity)
+        let written = compressed.withUnsafeMutableBytes { dst in
+            input.withUnsafeBytes { src in
+                compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, capacity,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, input.count,
+                                          nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written > 0 else { return nil }
+        // Apple's Compression API emits raw DEFLATE. NOOPIMU2 exports use the zlib wrapper.
+        var wrapped = Data([0x78, 0x5E])
+        wrapped.append(compressed.prefix(written))
+        wrapped.appendBigEndian(Self.adler32(input))
+        return wrapped
+    }
+
+    private func inflate(_ input: Data, size: Int) -> Data? {
+        if input.count > 6, input.first == 0x78,
+           let flags = input.dropFirst().first, (0x7800 + Int(flags)) % 31 == 0, flags & 0x20 == 0,
+           let output = inflateRaw(Data(input.dropFirst(2).dropLast(4)), size: size),
+           input.suffix(4).reduce(UInt32(0), { ($0 << 8) | UInt32($1) }) == Self.adler32(output) {
+            return output
+        }
+        // Read segments created by earlier Apple builds, which wrote raw DEFLATE under the same magic.
+        return inflateRaw(input, size: size)
+    }
+
+    private func inflateRaw(_ input: Data, size: Int) -> Data? {
+        var output = Data(count: size)
+        let written = output.withUnsafeMutableBytes { dst in
+            input.withUnsafeBytes { src in
+                compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, size,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, input.count,
+                                          nil, COMPRESSION_ZLIB)
+            }
+        }
+        return written == size ? output : nil
+    }
+
+    private static func adler32(_ bytes: Data) -> UInt32 {
+        var a: UInt32 = 1
+        var b: UInt32 = 0
+        for byte in bytes {
+            a = (a + UInt32(byte)) % 65_521
+            b = (b + a) % 65_521
+        }
+        return (b << 16) | a
+    }
 }
 
 private extension Int64 { init(bigEndianBytes bytes: [UInt8], at offset: Int) { self = bytes[offset..<(offset + 8)].reduce(0) { ($0 << 8) | Int64($1) } } }

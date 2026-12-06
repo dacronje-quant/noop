@@ -654,6 +654,15 @@ interface WhoopDao : DeviceRegistryDao {
     suspend fun v18AuxSamples(deviceId: String, from: Long, to: Long, limit: Int):
         List<V18AuxSampleEntity>
 
+    @Query(
+        "SELECT MAX(newest) FROM (" +
+            "SELECT MAX(ts) AS newest FROM v18AuxSample WHERE deviceId = :deviceId " +
+            "UNION ALL SELECT MAX(ts) FROM gravitySample WHERE deviceId = :deviceId " +
+            "UNION ALL SELECT MAX(ts) FROM ppgHrSample WHERE deviceId = :deviceId " +
+            "UNION ALL SELECT MAX(ts) FROM skinTempSample WHERE deviceId = :deviceId)"
+    )
+    suspend fun latestCollectorSensorTs(deviceId: String): Long?
+
     /** Aggregate HR over a window (one indexed (deviceId,ts) range scan — no row materialisation,
      *  no [hrSamples] LIMIT truncation). Backs the imported-workout HR fallback (#77).
      *

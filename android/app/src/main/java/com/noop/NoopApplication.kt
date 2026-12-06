@@ -130,7 +130,7 @@ class NoopApplication : Application() {
         WhoopBleClient(
             applicationContext,
             repository = repository,
-            deviceId = startupId,
+            startupDeviceId = startupId,
             successfulOffloadSink = {
                 SelfHostedPushScheduler.enqueueAfterSuccessfulOffload(applicationContext)
             },

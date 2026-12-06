@@ -7,10 +7,10 @@ import org.junit.Test
 import java.io.File
 
 class RawCaptureExportContractTest {
-    private fun source(name: String): String {
+    private fun source(name: String, directory: String = "testcentre"): String {
         var root = File(System.getProperty("user.dir") ?: ".").canonicalFile
         repeat(4) {
-            val file = File(root, "android/app/src/main/java/com/noop/testcentre/$name")
+            val file = File(root, "android/app/src/main/java/com/noop/$directory/$name")
             if (file.isFile) return file.readText()
             root = root.parentFile ?: root
         }
@@ -29,7 +29,9 @@ class RawCaptureExportContractTest {
         val store = source("ImuSessionFileStore.kt")
         assertTrue(collector.contains("exportSegments(id, sensorFrom, sensorTo)"))
         assertTrue(collector.contains("ZipEntry(\"imu/\${segment.name}\")"))
-        assertTrue(store.contains("Whoop5RawImu.rawColumns(frame)"))
+        val ingress = source("WhoopBleClient.kt", directory = "ble")
+        assertTrue(ingress.contains("Whoop5RawImu.rawColumns(frame)"))
+        assertTrue(ingress.contains("append(deviceId, ts, columns, now)"))
         assertTrue(store.contains("SEGMENT_SECONDS = 30 * 60L"))
         assertFalse(collector.contains(".imuc"))
         assertFalse(store.contains("frame.copyOf()"))

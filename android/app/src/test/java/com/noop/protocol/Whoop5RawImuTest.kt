@@ -55,6 +55,18 @@ class Whoop5RawImuTest {
     }
 
     @Test
+    fun sampleCountsReportPartlyFilledBuffersThatDecodeRejects() {
+        assertEquals(100 to 100, Whoop5RawImu.sampleCounts(hexToBytes(REAL_FRAME_HEX)))
+        val partial = syntheticFrame(i = 0, axLSB = 0, gxLSB = 0)
+        partial[24] = 64.toByte()                                   // countA = 64, countB stays 100
+        assertEquals(64 to 100, Whoop5RawImu.sampleCounts(partial))
+        assertNull(Whoop5RawImu.rawColumns(partial))
+        // Both counts need offset 630..631; one byte short of that has no gyro count to report.
+        assertEquals(0 to 0, Whoop5RawImu.sampleCounts(ByteArray(632)))
+        assertNull(Whoop5RawImu.sampleCounts(ByteArray(631)))
+    }
+
+    @Test
     fun decodesRealBufferAsGravityShell() {
         val f = hexToBytes(REAL_FRAME_HEX)
         assertEquals(Whoop5RawImu.bufferLength, f.size)
@@ -74,6 +86,18 @@ class Whoop5RawImuTest {
         // Gyro: at (near) rest the mean magnitude is small — far below the ±2000 dps full scale.
         val gyroMean = frame.samples.map { sqrt(it.gx * it.gx + it.gy * it.gy + it.gz * it.gz) }.sum() / 100.0
         assertTrue("resting gyro magnitude should be small", gyroMean < 200.0)
+    }
+
+    @Test
+    fun interleavedCharacteristicsKeepTheirOwnFrameFragments() {
+        val raw = hexToBytes(REAL_FRAME_HEX)
+        val streams = Whoop5NotificationStreams<Int>()
+        assertTrue(streams.feed(5, raw.copyOfRange(0, 244)).isEmpty())
+        val other = streams.feed(7, raw).single()
+        val resumed = streams.feed(5, raw.copyOfRange(244, raw.size)).single()
+        assertTrue(raw.contentEquals(other))
+        assertTrue(raw.contentEquals(resumed))
+        assertTrue(Framing.parseFrame(resumed, DeviceFamily.WHOOP5).ok)
     }
 
     private fun hexToBytes(hex: String): ByteArray =

@@ -98,6 +98,14 @@ object Whoop5RawImu {
         return out
     }
 
+    /** The accelerometer and gyroscope valid-sample counts (frame offsets 24 and 630), or null when [f] is
+     *  too short to hold both. For diagnostics only: [decode] and [rawColumns] still require 100 of each.
+     *  Swift twin: `Whoop5RawImu.sampleCounts`. */
+    fun sampleCounts(f: ByteArray): Pair<Int, Int>? {
+        if (f.size < countBOff + 2) return null
+        return u16(f, countAOff) to u16(f, countBOff)
+    }
+
     // Little-endian readers (frame-absolute).
     private fun u16(f: ByteArray, o: Int): Int =
         (f[o].toInt() and 0xFF) or ((f[o + 1].toInt() and 0xFF) shl 8)
